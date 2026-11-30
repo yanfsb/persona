@@ -324,9 +324,17 @@ card_serials = ["12345678", "90ABCDEF"]
         "XDG_RUNTIME_DIR={}",
         temporary.path().join("run").display()
     )));
-    assert!(recorded.contains("DISPLAY=:9"));
-    assert!(recorded.contains("WAYLAND_DISPLAY=wayland-9"));
-    assert!(recorded.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/persona-bus"));
+    // Linux pinentry needs the session display bus. pinentry-mac does not,
+    // so those variables stay off the allowlist on other platforms.
+    if cfg!(target_os = "linux") {
+        assert!(recorded.contains("DISPLAY=:9"));
+        assert!(recorded.contains("WAYLAND_DISPLAY=wayland-9"));
+        assert!(recorded.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/persona-bus"));
+    } else {
+        assert!(!recorded.contains("DISPLAY="));
+        assert!(!recorded.contains("WAYLAND_DISPLAY="));
+        assert!(!recorded.contains("DBUS_SESSION_BUS_ADDRESS="));
+    }
     assert!(!recorded.contains("synthetic-token-value"));
     let args = fs::read_to_string(&arg_log).unwrap();
     assert!(
