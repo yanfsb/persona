@@ -2300,8 +2300,15 @@ fn profile_to_v4(
                 format: (signing.format != inferred).then_some(signing.format),
                 public_key: Some(preserved_key.unwrap_or_else(|| signing.public_key.clone())),
                 signing_key: signing.signing_key.clone(),
-                card_serials: (!signing.card_serials.is_empty())
-                    .then(|| signing.card_serials.clone()),
+                card_serials: if parent
+                    .and_then(|parent| parent.git.signing.as_ref())
+                    .is_some_and(|parent_signing| {
+                        !parent_signing.card_serials.is_empty() && signing.card_serials.is_empty()
+                    }) {
+                    Some(Vec::new())
+                } else {
+                    (!signing.card_serials.is_empty()).then(|| signing.card_serials.clone())
+                },
             });
         }
     }

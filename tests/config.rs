@@ -870,6 +870,68 @@ card_serials = []
 }
 
 #[test]
+fn profile_update_preserves_explicit_empty_card_serials() {
+    let source = r#"
+version = 4
+
+[profiles.main]
+scopes = ["/tmp/persona-main"]
+name = "Synthetic Main"
+email = "main@example.invalid"
+
+[profiles.main.signing]
+fingerprint = "0123456789abcdef0123456789abcdef01234567"
+public_key = "/tmp/main-public.asc"
+card_serials = ["12345678"]
+
+[profiles.software]
+extends = "main"
+scopes = ["/tmp/persona-software"]
+
+[profiles.software.signing]
+card_serials = []
+"#;
+    let mut config = Config::parse(source).expect("config with explicitly cleared card policy");
+    let software = config
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "software")
+        .unwrap()
+        .clone();
+    assert!(
+        software
+            .git
+            .signing
+            .as_ref()
+            .unwrap()
+            .card_serials
+            .is_empty()
+    );
+
+    config
+        .update_profile(software)
+        .expect("update preserves explicit card-policy override");
+    let authored = config.to_profile_v4_toml("software").unwrap();
+    assert!(authored.contains("card_serials = []"), "{authored}");
+
+    let round_tripped = Config::parse(&config.to_v4_toml().unwrap()).unwrap();
+    let software = round_tripped
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "software")
+        .unwrap();
+    assert!(
+        software
+            .git
+            .signing
+            .as_ref()
+            .unwrap()
+            .card_serials
+            .is_empty()
+    );
+}
+
+#[test]
 fn signing_key_and_card_serials_are_validated() {
     let base = r#"
 version = 4

@@ -97,6 +97,7 @@ pub fn read_card_serials(gpg: &Path) -> Result<Vec<String>, String> {
         argument("--no-tty"),
         argument("--with-colons"),
         argument("--card-status"),
+        argument("all"),
     ];
     let mut environment = vec![
         (
@@ -153,6 +154,12 @@ pub fn read_card_serials(gpg: &Path) -> Result<Vec<String>, String> {
                 format!("cannot run `gpg --card-status` to read the OpenPGP card: {detail}")
             }
         })?;
+    if !output.status.success() {
+        return Err(format!(
+            "`gpg --card-status all` returned a nonzero exit status ({})",
+            output.status
+        ));
+    }
     let mut text = String::from_utf8(output.stdout)
         .map_err(|_| "`gpg --card-status` output was not valid UTF-8".to_owned())?;
     let stderr = String::from_utf8(output.stderr)

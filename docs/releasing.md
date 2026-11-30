@@ -48,6 +48,6 @@ Verify the release points to the expected tag/commit and that downloaded checksu
 
 ## Current baseline
 
-`v0.1.0-rc.1` through `v0.1.1-rc.3` are prior release candidates preserved in [release notes](releases/README.md). Each new candidate commit (including `v0.2.0-rc.1`) requires green hosted CI on the exact final commit across Linux x86_64, Linux arm64, and macOS arm64 before tagging.
+Previous release candidates and the stable `v0.2.0` release are preserved in [release notes](releases/README.md). Each new candidate commit, including `v0.3.0-rc.1`, requires green hosted CI on the exact final commit across Linux x86_64, Linux arm64, and macOS arm64 before tagging.
 
 The earlier limited real-account pilot verified account binding, repository metadata reads, and SSH fetch, not managed publication or production use. Record subsequent candidate-specific publication evidence in that release's record. GitHub reports the repository public and Apache-2.0 metadata; the private vulnerability-reporting channel is enabled. The repository owner has admin access and is the sole account returned by GitHub's contributors endpoint. Notification monitoring and separate legal rights-holder authority are not independently verified.

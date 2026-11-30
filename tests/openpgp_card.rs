@@ -188,10 +188,28 @@ card_serials = ["12345678", "90ABCDEF"]
     assert!(reason.contains("FFFFFFFF"));
     assert!(!reason.to_ascii_lowercase().contains("pin"));
     let invocations = fs::read_to_string(&log).unwrap();
-    assert!(invocations.contains("--card-status"));
+    assert!(invocations.contains("--card-status all"));
     assert!(invocations.contains("--with-colons"));
     let seen_home = fs::read_to_string(&gnupg_log).unwrap();
     assert!(seen_home.contains(&gnupg.display().to_string()));
+}
+
+#[test]
+fn card_status_output_is_rejected_when_gpg_exits_unsuccessfully() {
+    let temporary = tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/openpgp-card/present-matching.txt");
+    let gpg = temporary.path().join("gpg-fails-after-reporting-card");
+    write_executable(
+        &gpg,
+        &format!(
+            "#!/bin/sh\nwhile IFS= read -r line || [ -n \"$line\" ]; do printf '%s\\n' \"$line\"; done < {}\nexit 1\n",
+            shell_quote(&fixture),
+        ),
+    );
+
+    let error = persona::openpgp_card::read_card_serials(&gpg).expect_err("nonzero gpg status");
+    assert!(error.contains("nonzero exit status"), "{error}");
 }
 
 #[test]

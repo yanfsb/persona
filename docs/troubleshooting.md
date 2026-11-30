@@ -18,9 +18,9 @@ Use the relevant `--preview` command first. Persona refuses unowned files, exter
 
 ## OpenPGP card and YubiKey
 
-`persona status` does not read a card. `persona doctor`, and managed `git commit`, tag creation, and `git push`, read it only when that profile sets `signing.card_serials`.
+`persona status` does not read a card. `persona doctor`, and managed `git commit`, tag creation, `git push`, and sequenced commits (`cherry-pick`/`rebase`), read it only when that profile sets `signing.card_serials`.
 
-The serial Persona expects is the `Serial number` line from `gpg --card-status` (also `serial:` in `gpg --with-colons --card-status`). Put each card you intend to use for that persona in `card_serials`. A backup YubiKey is a second serial on the same profile, not a second profile. If the command says no card was detected, or the inserted serial is not in the list, insert the expected YubiKey and run `gpg --card-status` again. Persona does not run `gpg-connect-agent learn --force` or restart scdaemon for you.
+The serial Persona expects is the `Serial number` line from `gpg --card-status` (also `serial:` in `gpg --with-colons --card-status`). Persona enumerates cards using `gpg --card-status all`; it rejects multiple reported serials and any unsuccessful GnuPG exit. Put each card you intend to use for that persona in `card_serials`. A backup YubiKey is a second serial on the same profile, not a second profile. If the command says no card was detected, or the inserted serial is not in the list, insert the expected YubiKey and run `gpg --card-status` again. Persona does not run `gpg-connect-agent learn --force` or restart scdaemon for you.
 
 `signing.fingerprint` stays the primary key fingerprint that signature audits compare. `signing.signing_key` is what Git passes as `user.signingkey`; include the trailing `!` when the signing subkey must be selected exactly.
 

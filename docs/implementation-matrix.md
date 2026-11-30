@@ -6,12 +6,12 @@ This matrix distinguishes source implementation, local tests, and hosted CI. A t
 
 | Item | Current evidence | Status |
 |---|---|---|
-| Version | `0.2.0`; predecessor at [`releases/v0.2.0-rc.6.md`](releases/v0.2.0-rc.6.md); release note at [`releases/v0.2.0.md`](releases/v0.2.0.md) | First stable `0.2.0` release (schema v4); requires exact-final-commit hosted CI before tagging |
+| Version | `0.3.0-rc.1`; previous stable at [`releases/v0.2.0.md`](releases/v0.2.0.md); candidate note at [`releases/v0.3.0-rc.1.md`](releases/v0.3.0-rc.1.md) | Release candidate; exact-final-commit hosted CI and published-source checks are pending |
 | Declared targets | Apple Silicon macOS, Linux arm64, Linux x86_64 (`Cargo.toml`, CI matrix) | Target declaration only |
 | CI-fix branch | Run [43128664622](https://github.com/yanfsb/persona/actions/runs/43128664622), commit `e61a72d` on `fix/ci-fixtures` | Passed on Linux x86_64, Linux arm64, and macOS arm64; this run predates subsequent candidates. |
 | Merged open-source-preparation baseline | Run [43489260619](https://github.com/yanfsb/persona/actions/runs/43489260619), merge commit `d43baba` on `main` | Passed on Linux x86_64, Linux arm64, and macOS arm64, including the workflow Nix checks. |
 | RC3 baseline (`v0.1.1-rc.3`) | Run [440061...](https://github.com/yanfsb/persona/tags/v0.1.1-rc.3) / commit `2fc6902` on `main` | Passed all three platforms including Nix before the `0.2.0-rc.1` command-policy and guardrail redesign. |
-| `v0.2.0-rc.1` local checks | `just check`, `cargo build --locked --release`, and local Nix checks | Require exact-final-commit hosted CI across Linux x86_64, Linux arm64, and macOS arm64 plus published-source/asset verification before finalizing the prerelease record. |
+| `v0.3.0-rc.1` local checks | `just check`, `just build`, and local `nix flake check` | Passed on macOS arm64; Linux checks and exact-final-commit hosted CI are pending, as are published-source/asset checks. |
 | Earlier failed run | Run `42851871730`: Linux stale-ref race assertion and macOS key-staging fixture failed | Historical failures resolved by the CI-fix branch; preserve the RC1 release-time record below. |
 | Earlier real-provider pilot | Account binding, repository metadata read, and SSH fetch were checked in a limited local pilot | That pilot did **not** exercise managed publication or production use. Subsequent release-specific publication evidence belongs in the published prerelease record. |
 | Private vulnerability reporting | GitHub API readback reports the channel enabled; repository owner `yanfsb` has admin access | Channel enabled. Notification delivery and monitoring are not independently observable from this workflow; confirm maintainer coverage before making support commitments. |
@@ -35,7 +35,7 @@ The CI-fix and merged open-source-preparation commits have green hosted runs on 
 
 - The command surface is bounded; unsupported or ambiguous managed invocations are refused.
 - The adapters do not mediate direct native executables, all network clients, or hostile same-user processes. This is not a sandbox or anonymity system.
-- Offline status/diagnostic paths do not contact providers or retrieve private credentials. `status` does not read an OpenPGP card. `doctor` reads the public card serial only when `signing.card_serials` is set. Explicit enrollment and transport operations are online.
+- Offline status/diagnostic paths do not contact providers or retrieve private credentials. `status` does not read an OpenPGP card. `doctor` enumerates public card serials with `gpg --card-status all` only when `signing.card_serials` is set, and requires a successful GnuPG exit status. Explicit enrollment and transport operations are online.
 - Routine tests use synthetic identity/account fixtures and local services; no real provider is required. The earlier local pilot covered only binding, repository metadata read, and SSH fetch; later publication evidence must identify the exact release and operations exercised.
 - Release asset uploads are bounded, worktree-confined, no-follow snapshots. The curl transport rejects redirects and validates returned metadata; it does not establish that asset contents are safe to disclose. Uploads never clobber/delete assets and can have partial or uncertain outcomes.
 - A GitHub release operation cannot atomically bind a tag name to an object ID. A concurrent tag change can only be detected by a subsequent check.
