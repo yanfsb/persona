@@ -16,6 +16,7 @@ pub mod gpg;
 pub mod hooks;
 #[cfg(unix)]
 pub mod installer;
+pub mod openpgp_card;
 pub mod paths;
 pub mod pre_push;
 pub mod push;

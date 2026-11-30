@@ -1,0 +1,9 @@
+Reader:Yubico YubiKey OTP FIDO CCID 00 00:AID:D2760001240103040006123456780000::3.4:f:
+vendor:0006:Yubico:
+serial:12345678:
+name::
+lang::
+url::
+login::
+forcepin:0:::
+sigcount:0:

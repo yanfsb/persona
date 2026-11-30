@@ -12,7 +12,7 @@ Direct absolute native binaries (for example `/usr/bin/git`), other network tool
 
 ## Offline versus online
 
-Normal status and diagnostic checks are offline: they do not run network operations, DNS, SSH, GitHub CLI, hooks, or credential helpers and do not read private keys or tokens. Some explicitly requested actions are online: GitHub enrollment and optional online verification contact GitHub. Managed fetch/push and `gh` operations necessarily contact their configured remote after local policy gates.
+Normal status and diagnostic checks are offline: they do not run network operations, DNS, SSH, GitHub CLI, hooks, or credential helpers and do not read private keys or tokens. `persona status` also does not read an OpenPGP card. `persona doctor` reads only the public card serial, and only when the active profile sets `signing.card_serials`. Some explicitly requested actions are online: GitHub enrollment and optional online verification contact GitHub. Managed fetch/push and `gh` operations necessarily contact their configured remote after local policy gates. A configured card serial is checked locally before managed commit, tag creation, and push.
 
 Persona stores account identifiers and a keyed token fingerprint for enrollment; it does not store the token itself. Local binding does not prove that a remote server will accept a credential or that it has not been revoked. Never share token output, private keys, credential-store files, or real config in a report.
 

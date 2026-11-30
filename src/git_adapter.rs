@@ -638,6 +638,20 @@ pub fn run_managed_git() -> Result<u8, String> {
     {
         return Err("lightweight tag creation requires an explicit policy opt-in".to_owned());
     }
+    if card_preflight_applies(&subcommand, command_name.as_str(), tag_create) {
+        if let Some(signing) = selected_policy
+            .git
+            .signing
+            .as_ref()
+            .filter(|signing| !signing.card_serials.is_empty())
+        {
+            crate::openpgp_card::require_matching_card(
+                gpg_executable().as_deref(),
+                &profile.name,
+                &signing.card_serials,
+            )?;
+        }
+    }
 
     if subcommand == GitSubcommand::Commit {
         let inherited = GitClient::new(native_git.clone(), crate::git::safe_environment());
@@ -1326,6 +1340,7 @@ pub fn run_managed_git() -> Result<u8, String> {
             &directory,
             oid,
             selected_policy,
+            profile,
             &managed_path,
         )?;
         return Ok(status_exit_code(status));
@@ -1530,7 +1545,6 @@ pub fn run_managed_git() -> Result<u8, String> {
         "LC_CTYPE",
         "LC_MESSAGES",
         "SSH_AUTH_SOCK",
-        "GPG_TTY",
         "NO_COLOR",
         "CLICOLOR",
         "CLICOLOR_FORCE",
@@ -1547,7 +1561,9 @@ pub fn run_managed_git() -> Result<u8, String> {
     if signing_operation {
         if let Some(signing) = &selected_policy.git.signing {
             let (format, signing_key) = match signing.format {
-                crate::config::SigningFormat::OpenPgp => ("openpgp", signing.fingerprint.clone()),
+                crate::config::SigningFormat::OpenPgp => {
+                    ("openpgp", signing.git_signing_key().to_owned())
+                }
                 crate::config::SigningFormat::Ssh => {
                     ("ssh", signing.public_key.to_string_lossy().into_owned())
                 }
@@ -1566,10 +1582,11 @@ pub fn run_managed_git() -> Result<u8, String> {
                         .arg(format!("gpg.program={}", gpg.display()))
                         .arg("-c")
                         .arg(format!("gpg.openpgp.program={}", gpg.display()));
-                    if let Some(home) = std::env::var_os("GNUPGHOME") {
-                        command.env("GNUPGHOME", home);
-                    } else if let Some(home) = original_home.as_ref() {
-                        command.env("GNUPGHOME", home.join(".gnupg"));
+                    apply_gpg_agent_pinentry_env(&mut command);
+                    if std::env::var_os("GNUPGHOME").is_none() {
+                        if let Some(home) = original_home.as_ref() {
+                            command.env("GNUPGHOME", home.join(".gnupg"));
+                        }
                     }
                 }
                 crate::config::SigningFormat::Ssh => {
@@ -1578,9 +1595,7 @@ pub fn run_managed_git() -> Result<u8, String> {
                     command
                         .arg("-c")
                         .arg(format!("gpg.ssh.program={}", ssh_keygen.display()));
-                    if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
-                        command.env("SSH_AUTH_SOCK", socket);
-                    }
+                    apply_ssh_signing_agent(&mut command, profile)?;
                 }
             }
         }
@@ -1640,6 +1655,7 @@ pub fn run_managed_git() -> Result<u8, String> {
             &directory,
             &oid,
             selected_policy,
+            profile,
             &managed_path,
         )?;
         return Ok(status_exit_code(status));
@@ -2501,11 +2517,88 @@ fn execute_managed_fetch_all(context: ManagedFetchAllContext<'_>) -> Result<u8, 
     Ok(if failed { 1 } else { 0 })
 }
 
+fn card_preflight_applies(
+    subcommand: &GitSubcommand,
+    command_name: &str,
+    tag_create: bool,
+) -> bool {
+    matches!(subcommand, GitSubcommand::Commit | GitSubcommand::Push)
+        || tag_create
+        || matches!(command_name, "cherry-pick" | "rebase")
+}
+
+/// Environment forwarded to managed Git after `env_clear` so gpg-agent and
+/// pinentry can reach an existing agent or start one.
+///
+/// The allowlist is intentionally small:
+/// - `GNUPGHOME`, `GPG_TTY`, and `XDG_RUNTIME_DIR` on every target
+/// - `DISPLAY`, `WAYLAND_DISPLAY`, and `DBUS_SESSION_BUS_ADDRESS` on Linux,
+///   for graphical pinentry
+///
+/// macOS `pinentry-mac` is a Cocoa dialog launched by the already-running
+/// gpg-agent. It does not read `DISPLAY`. No extra macOS-only variables are
+/// forwarded.
+pub(crate) fn gpg_agent_pinentry_variables() -> &'static [&'static str] {
+    if cfg!(target_os = "linux") {
+        &[
+            "GNUPGHOME",
+            "GPG_TTY",
+            "XDG_RUNTIME_DIR",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ]
+    } else {
+        &["GNUPGHOME", "GPG_TTY", "XDG_RUNTIME_DIR"]
+    }
+}
+
+fn apply_gpg_agent_pinentry_env(command: &mut Command) {
+    for name in gpg_agent_pinentry_variables() {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
+
+/// SSH-format signing uses the persona's `agent_socket` when one is configured.
+/// Distinct sockets across the persona's SSH policies fail closed. With no
+/// configured socket, the ambient `SSH_AUTH_SOCK` is preserved.
+pub(crate) fn select_signing_agent_socket(profile: &Profile) -> Result<Option<PathBuf>, String> {
+    let mut selected: Option<&Path> = None;
+    for policy in profile.ssh_policies() {
+        let Some(socket) = policy.agent_socket.as_deref() else {
+            continue;
+        };
+        if let Some(existing) = selected {
+            if existing != socket {
+                return Err(
+                    "SSH signing cannot choose between multiple agent_socket values configured for this persona"
+                        .to_owned(),
+                );
+            }
+        } else {
+            selected = Some(socket);
+        }
+    }
+    Ok(selected.map(Path::to_path_buf))
+}
+
+fn apply_ssh_signing_agent(command: &mut Command, profile: &Profile) -> Result<(), String> {
+    if let Some(socket) = select_signing_agent_socket(profile)? {
+        command.env("SSH_AUTH_SOCK", socket);
+    } else if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
+        command.env("SSH_AUTH_SOCK", socket);
+    }
+    Ok(())
+}
+
 fn commit_cherry_pick_with_policy(
     native_git: &Path,
     directory: &Path,
     oid: &str,
     policy: &ScopePolicy,
+    profile: &Profile,
     managed_path: &std::ffi::OsStr,
 ) -> Result<std::process::ExitStatus, String> {
     let mut command = Command::new(native_git);
@@ -2534,7 +2627,9 @@ fn commit_cherry_pick_with_policy(
     }
     if let Some(signing) = &policy.git.signing {
         let (format, key) = match signing.format {
-            crate::config::SigningFormat::OpenPgp => ("openpgp", signing.fingerprint.clone()),
+            crate::config::SigningFormat::OpenPgp => {
+                ("openpgp", signing.git_signing_key().to_owned())
+            }
             crate::config::SigningFormat::Ssh => {
                 ("ssh", signing.public_key.to_string_lossy().into_owned())
             }
@@ -2553,10 +2648,11 @@ fn commit_cherry_pick_with_policy(
                     .arg(format!("gpg.program={}", gpg.display()))
                     .arg("-c")
                     .arg(format!("gpg.openpgp.program={}", gpg.display()));
-                if let Some(home) = std::env::var_os("GNUPGHOME") {
-                    command.env("GNUPGHOME", home);
-                } else if let Some(home) = std::env::var_os("HOME") {
-                    command.env("GNUPGHOME", PathBuf::from(home).join(".gnupg"));
+                apply_gpg_agent_pinentry_env(&mut command);
+                if std::env::var_os("GNUPGHOME").is_none() {
+                    if let Some(home) = std::env::var_os("HOME") {
+                        command.env("GNUPGHOME", PathBuf::from(home).join(".gnupg"));
+                    }
                 }
             }
             crate::config::SigningFormat::Ssh => {
@@ -2565,9 +2661,7 @@ fn commit_cherry_pick_with_policy(
                 command
                     .arg("-c")
                     .arg(format!("gpg.ssh.program={}", keygen.display()));
-                if let Some(socket) = std::env::var_os("SSH_AUTH_SOCK") {
-                    command.env("SSH_AUTH_SOCK", socket);
-                }
+                apply_ssh_signing_agent(&mut command, profile)?;
             }
         }
     }
@@ -2576,7 +2670,6 @@ fn commit_cherry_pick_with_policy(
         "LANG",
         "LC_ALL",
         "LC_CTYPE",
-        "GPG_TTY",
         "NO_COLOR",
         "CLICOLOR",
         "CLICOLOR_FORCE",
@@ -2637,5 +2730,155 @@ mod tests {
             managed_pull_safety_arguments(&[OsString::from("-p")]),
             ["--no-recurse-submodules"]
         );
+    }
+
+    #[test]
+    fn pinentry_allowlist_forwards_only_agent_variables() {
+        let names = super::gpg_agent_pinentry_variables();
+        assert!(names.contains(&"GNUPGHOME"));
+        assert!(names.contains(&"GPG_TTY"));
+        assert!(names.contains(&"XDG_RUNTIME_DIR"));
+        for forbidden in [
+            "SSH_AUTH_SOCK",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "HOME",
+            "GIT_SSH_COMMAND",
+            "GPG_AGENT_INFO",
+        ] {
+            assert!(
+                !names.contains(&forbidden),
+                "pinentry allowlist included {forbidden}"
+            );
+        }
+        if cfg!(target_os = "linux") {
+            assert!(names.contains(&"DISPLAY"));
+            assert!(names.contains(&"WAYLAND_DISPLAY"));
+            assert!(names.contains(&"DBUS_SESSION_BUS_ADDRESS"));
+        }
+        if cfg!(target_os = "macos") {
+            assert!(!names.contains(&"DISPLAY"));
+            assert!(!names.contains(&"WAYLAND_DISPLAY"));
+            assert!(!names.contains(&"DBUS_SESSION_BUS_ADDRESS"));
+        }
+    }
+
+    #[test]
+    fn card_preflight_is_limited_to_commit_tag_push_and_sequenced_commits() {
+        assert!(super::card_preflight_applies(
+            &GitSubcommand::Commit,
+            "commit",
+            false
+        ));
+        assert!(super::card_preflight_applies(
+            &GitSubcommand::Push,
+            "push",
+            false
+        ));
+        assert!(super::card_preflight_applies(
+            &GitSubcommand::Tag,
+            "tag",
+            true
+        ));
+        assert!(!super::card_preflight_applies(
+            &GitSubcommand::Tag,
+            "tag",
+            false
+        ));
+        assert!(!super::card_preflight_applies(
+            &GitSubcommand::Status,
+            "status",
+            false
+        ));
+        assert!(super::card_preflight_applies(
+            &GitSubcommand::Other("cherry-pick".to_owned()),
+            "cherry-pick",
+            false
+        ));
+        assert!(super::card_preflight_applies(
+            &GitSubcommand::Other("rebase".to_owned()),
+            "rebase",
+            false
+        ));
+    }
+
+    #[test]
+    fn ssh_signing_uses_one_configured_agent_socket() {
+        let config = crate::config::Config::parse(
+            r#"
+version = 4
+
+[profiles.main]
+scopes = ["/tmp/persona-main"]
+name = "Synthetic Main"
+email = "main@example.invalid"
+
+[profiles.main.ssh]
+host = "github.com"
+fingerprint = "SHA256:abcDEF0123+/="
+public_key = "/tmp/main.pub"
+agent_socket = "/tmp/persona-agent.sock"
+
+[[profiles.main.ssh.extra]]
+host = "forge.example.invalid"
+fingerprint = "SHA256:abcDEF0123+/="
+public_key = "/tmp/main.pub"
+agent_socket = "/tmp/persona-agent.sock"
+"#,
+        )
+        .expect("persona with one agent socket");
+        let socket = super::select_signing_agent_socket(&config.profiles()[0])
+            .unwrap()
+            .unwrap();
+        assert_eq!(socket, std::path::PathBuf::from("/tmp/persona-agent.sock"));
+
+        let ambient = crate::config::Config::parse(
+            r#"
+version = 4
+
+[profiles.opsec]
+scopes = ["/tmp/persona-opsec"]
+name = "Synthetic Opsec"
+email = "opsec@example.invalid"
+
+[profiles.opsec.ssh]
+host = "github.com"
+fingerprint = "SHA256:abcDEF0123+/="
+public_key = "/tmp/opsec.pub"
+identity_file = "/tmp/opsec"
+"#,
+        )
+        .expect("software key persona");
+        assert!(
+            super::select_signing_agent_socket(&ambient.profiles()[0])
+                .unwrap()
+                .is_none()
+        );
+
+        let conflict = crate::config::Config::parse(
+            r#"
+version = 4
+
+[profiles.main]
+scopes = ["/tmp/persona-main"]
+name = "Synthetic Main"
+email = "main@example.invalid"
+
+[profiles.main.ssh]
+host = "github.com"
+fingerprint = "SHA256:abcDEF0123+/="
+public_key = "/tmp/main.pub"
+agent_socket = "/tmp/primary-agent.sock"
+
+[[profiles.main.ssh.extra]]
+host = "forge.example.invalid"
+fingerprint = "SHA256:abcDEF0123+/="
+public_key = "/tmp/extra.pub"
+agent_socket = "/tmp/extra-agent.sock"
+"#,
+        )
+        .expect("conflicting sockets still parse");
+        let error = super::select_signing_agent_socket(&conflict.profiles()[0]).unwrap_err();
+        assert!(error.contains("multiple agent_socket"));
     }
 }
