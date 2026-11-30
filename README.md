@@ -2,8 +2,6 @@
 
 Persona is a directory-scoped Git/GitHub identity guardrail for developers who use more than one identity on the same macOS or Linux account. Its managed adapters enforce identity, signing, destination, SSH, and GitHub account separation while letting each profile configure allowed/denied commands for everyday workflows.
 
-> **Release `0.2.0`:** First stable release of Persona! Introduces the concise **configuration schema v4** (named `[profiles.<name>]` tables, explicit `extends` inheritance, inline `scopes`, `~/` paths, forge shorthands, smart SSH/signing/push defaults, and `persona config path|validate|show|edit`), alongside bare `--force-with-lease` exact lease resolution, opt-in `allow_force_push`, `gh repo create` / `gh repo clone` policy enforcement, multi-host SSH, opt-in external HTTPS credential helpers, configurable allowlist/denylist command policies, and `clig.dev` CLI ergonomics. See the [v0.2.0 release notes](docs/releases/v0.2.0.md).
-
 Persona is **not** a sandbox, firewall, anonymity system, or universal Git/GitHub replacement. Direct native binaries and hostile processes running as the same OS user can bypass its managed paths. See the [security model](docs/security-model.md) before use.
 
 ## What Persona does
