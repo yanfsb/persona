@@ -45,27 +45,65 @@ email = "main@example.invalid"
     )
 }
 
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
 fn fake_gpg(path: &Path, log: &Path, fixture: &Path, gnupg_log: &Path) -> PathBuf {
+    // Read the fixture with the shell. The Nix sandbox PATH passed to gpg
+    // does not include cat.
     write_executable(
         path,
         &format!(
             r#"#!/bin/sh
-printf '%s\n' "$*" >> {}
-printf '%s\n' "${{GNUPGHOME-}}" >> {}
+printf '%s\n' "$*" >> {log}
+printf '%s\n' "${{GNUPGHOME-}}" >> {gnupg_log}
 case " $* " in
   *" --card-status "*)
-    cat {}
+    while IFS= read -r line || [ -n "$line" ]; do
+      printf '%s\n' "$line"
+    done < {fixture}
     exit 0
     ;;
 esac
 exit 1
 "#,
-            log.display(),
-            gnupg_log.display(),
-            fixture.display()
+            log = shell_quote(log),
+            gnupg_log = shell_quote(gnupg_log),
+            fixture = shell_quote(fixture),
         ),
     );
     path.to_path_buf()
+}
+
+fn record_environment_script(env_log: &Path, arg_log: Option<&Path>, git: &Path) -> String {
+    let args = match arg_log {
+        Some(arg_log) => format!("    printf '%s\\n' \"$@\" > {}\n", shell_quote(arg_log)),
+        None => String::new(),
+    };
+    // Record the variables the assertions care about. `env` is not on the
+    // restricted PATH used inside the Nix sandbox.
+    format!(
+        r#"#!/bin/sh
+for argument in "$@"; do
+  if [ "$argument" = "commit" ]; then
+    {{
+      printf 'GNUPGHOME=%s\n' "${{GNUPGHOME-}}"
+      printf 'GPG_TTY=%s\n' "${{GPG_TTY-}}"
+      printf 'XDG_RUNTIME_DIR=%s\n' "${{XDG_RUNTIME_DIR-}}"
+      printf 'DISPLAY=%s\n' "${{DISPLAY-}}"
+      printf 'WAYLAND_DISPLAY=%s\n' "${{WAYLAND_DISPLAY-}}"
+      printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${{DBUS_SESSION_BUS_ADDRESS-}}"
+      printf 'SSH_AUTH_SOCK=%s\n' "${{SSH_AUTH_SOCK-}}"
+      printf 'GH_TOKEN=%s\n' "${{GH_TOKEN-}}"
+    }} > {env_log}
+{args}  fi
+done
+exec {git} "$@"
+"#,
+        env_log = shell_quote(env_log),
+        git = shell_quote(git),
+    )
 }
 
 fn persona_command(home: &Path, config: &Path, cwd: &Path) -> Command {
@@ -247,20 +285,7 @@ fn matching_card_forwards_signing_key_and_pinentry_environment() {
     let wrapper = temporary.path().join("git-wrapper");
     write_executable(
         &wrapper,
-        &format!(
-            r#"#!/bin/sh
-for argument in "$@"; do
-  if [ "$argument" = "commit" ]; then
-    env | sort > {}
-    printf '%s\n' "$@" > {}
-  fi
-done
-exec {} "$@"
-"#,
-            env_log.display(),
-            arg_log.display(),
-            git_binary().display()
-        ),
+        &record_environment_script(&env_log, Some(&arg_log), &git_binary()),
     );
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/openpgp-card/present-matching.txt");
@@ -331,9 +356,12 @@ card_serials = ["12345678", "90ABCDEF"]
         assert!(recorded.contains("WAYLAND_DISPLAY=wayland-9"));
         assert!(recorded.contains("DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/persona-bus"));
     } else {
-        assert!(!recorded.contains("DISPLAY="));
-        assert!(!recorded.contains("WAYLAND_DISPLAY="));
-        assert!(!recorded.contains("DBUS_SESSION_BUS_ADDRESS="));
+        assert!(recorded.contains("DISPLAY=\n"), "{recorded}");
+        assert!(recorded.contains("WAYLAND_DISPLAY=\n"), "{recorded}");
+        assert!(
+            recorded.contains("DBUS_SESSION_BUS_ADDRESS=\n"),
+            "{recorded}"
+        );
     }
     assert!(!recorded.contains("synthetic-token-value"));
     let args = fs::read_to_string(&arg_log).unwrap();
@@ -370,18 +398,7 @@ fn ssh_signing_uses_the_persona_agent_socket() {
     let wrapper = temporary.path().join("git-wrapper");
     write_executable(
         &wrapper,
-        &format!(
-            r#"#!/bin/sh
-for argument in "$@"; do
-  if [ "$argument" = "commit" ]; then
-    env | sort > {}
-  fi
-done
-exec {} "$@"
-"#,
-            env_log.display(),
-            git_binary().display()
-        ),
+        &record_environment_script(&env_log, None, &git_binary()),
     );
     let config = temporary.path().join("policy.toml");
     let agent = temporary.path().join("persona-agent.sock");
