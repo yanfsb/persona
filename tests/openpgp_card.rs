@@ -81,8 +81,8 @@ fn record_environment_script(env_log: &Path, arg_log: Option<&Path>, git: &Path)
         Some(arg_log) => format!("    printf '%s\\n' \"$@\" > {}\n", shell_quote(arg_log)),
         None => String::new(),
     };
-    // Record the variables the assertions care about. `env` is not on the
-    // restricted PATH used inside the Nix sandbox.
+    // Append the signing environment. A later Git re-exec must not erase the
+    // values Persona set, and `env` is not on the Nix sandbox PATH.
     format!(
         r#"#!/bin/sh
 for argument in "$@"; do
@@ -94,9 +94,13 @@ for argument in "$@"; do
       printf 'DISPLAY=%s\n' "${{DISPLAY-}}"
       printf 'WAYLAND_DISPLAY=%s\n' "${{WAYLAND_DISPLAY-}}"
       printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "${{DBUS_SESSION_BUS_ADDRESS-}}"
-      printf 'SSH_AUTH_SOCK=%s\n' "${{SSH_AUTH_SOCK-}}"
+      if [ -n "${{SSH_AUTH_SOCK+x}}" ]; then
+        printf 'SSH_AUTH_SOCK=%s\n' "$SSH_AUTH_SOCK"
+      else
+        printf 'SSH_AUTH_SOCK_UNSET\n'
+      fi
       printf 'GH_TOKEN=%s\n' "${{GH_TOKEN-}}"
-    }} > {env_log}
+    }} >> {env_log}
 {args}  fi
 done
 exec {git} "$@"
@@ -427,8 +431,13 @@ agent_socket = {agent:?}
         ),
     )
     .unwrap();
+    let ssh_keygen = std::env::var_os("PERSONA_TEST_SSH_KEYGEN")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/ssh-keygen"));
     let output = persona_command(&home, &config, &repo)
         .env("PERSONA_GIT", &wrapper)
+        .env("PERSONA_SSH_KEYGEN", &ssh_keygen)
         .env("SSH_AUTH_SOCK", "/tmp/ambient-agent.sock")
         .args([
             "run",
@@ -449,7 +458,9 @@ agent_socket = {agent:?}
     });
     assert!(
         recorded.contains(&format!("SSH_AUTH_SOCK={}", agent.display())),
-        "{recorded}"
+        "recorded:\n{recorded}\nstderr:\n{}\nstdout:\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
     );
     assert!(!recorded.contains("SSH_AUTH_SOCK=/tmp/ambient-agent.sock"));
 }
