@@ -27,7 +27,7 @@ The CI-fix and merged open-source-preparation commits have green hosted runs on 
 | Profiles, scopes, destination/command rules and v4 schema | `src/config.rs`, `src/command_policy.rs`, `src/destination.rs`, `src/storage.rs`, `src/context.rs` | `tests/config.rs`, `tests/config_file.rs`, `tests/context.rs`, `tests/scope.rs`, unit tests | [Configuration](configuration.md), [Getting started](getting-started.md) |
 | Managed Git, SSH and bounded publication | `src/git_command.rs`, `src/git.rs`, `src/git_adapter.rs`, `src/pre_push.rs`, `src/push.rs`, `src/git_https.rs`, `src/ssh_transport.rs`, `src/ssh_adapter.rs` | `tests/git.rs`, `tests/git_adapter.rs`, `tests/git_https.rs`, `tests/ssh_transport.rs`, `tests/push.rs` | [Managed commands](managed-commands.md) |
 | GitHub CLI, credential binding and release assets | `src/gh_adapter.rs`, `src/gh_runner.rs`, `src/credential.rs`, `src/asset_upload.rs` | `tests/gh_adapter.rs`, `tests/cli.rs`, asset/credential unit tests; synthetic API fixtures, installed shim and local native-curl redirect test | [Managed commands](managed-commands.md), [Security](security-model.md) |
-| Signing and tag verification | `src/gpg.rs`, `src/ssh_signature.rs` | `tests/signing.rs`, `tests/identity.rs` | [Configuration](configuration.md), [Security](security-model.md) |
+| Signing and tag verification | `src/gpg.rs`, `src/openpgp_card.rs`, `src/ssh_signature.rs` | `tests/signing.rs`, `tests/openpgp_card.rs`, `tests/identity.rs` | [Configuration](configuration.md), [Troubleshooting](troubleshooting.md), [Security](security-model.md) |
 | Installation, hooks, shell | `src/installer.rs`, `src/hooks.rs`, `shell/persona.zsh` | `tests/installer.rs`, `tests/hooks.rs`, `tests/shell_zsh.rs`; Nix `installed-smoke` | [Installation](installation.md), [Managed commands](managed-commands.md) |
 | Documentation links/navigation | `tests/documentation.rs`, `just docs-check` | Local links and required public guide inventory | [Documentation index](README.md) |
 
@@ -35,7 +35,7 @@ The CI-fix and merged open-source-preparation commits have green hosted runs on 
 
 - The command surface is bounded; unsupported or ambiguous managed invocations are refused.
 - The adapters do not mediate direct native executables, all network clients, or hostile same-user processes. This is not a sandbox or anonymity system.
-- Offline status/diagnostic paths do not contact providers or retrieve private credentials. Explicit enrollment and transport operations are online.
+- Offline status/diagnostic paths do not contact providers or retrieve private credentials. `status` does not read an OpenPGP card. `doctor` reads the public card serial only when `signing.card_serials` is set. Explicit enrollment and transport operations are online.
 - Routine tests use synthetic identity/account fixtures and local services; no real provider is required. The earlier local pilot covered only binding, repository metadata read, and SSH fetch; later publication evidence must identify the exact release and operations exercised.
 - Release asset uploads are bounded, worktree-confined, no-follow snapshots. The curl transport rejects redirects and validates returned metadata; it does not establish that asset contents are safe to disclose. Uploads never clobber/delete assets and can have partial or uncertain outcomes.
 - A GitHub release operation cannot atomically bind a tag name to an object ID. A concurrent tag change can only be detected by a subsequent check.

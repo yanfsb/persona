@@ -752,8 +752,185 @@ fn signing_format_is_inferred_from_fingerprint_when_omitted() {
         "{MINIMAL_V4}\n[profiles.work.signing]\nfingerprint = \"0123456789abcdef0123456789abcdef01234567\"\npublic_key = \"/tmp/public.asc\"\n"
     );
     let config = Config::parse(&pgp_sig).expect("openpgp signing inferred");
-    assert_eq!(
-        config.profiles()[0].git.signing.as_ref().unwrap().format,
-        SigningFormat::OpenPgp
+    let signing = config.profiles()[0].git.signing.as_ref().unwrap();
+    assert_eq!(signing.format, SigningFormat::OpenPgp);
+    assert!(signing.signing_key.is_none());
+    assert!(signing.card_serials.is_empty());
+    assert_eq!(signing.git_signing_key(), signing.fingerprint);
+}
+
+#[test]
+fn openpgp_signing_key_and_card_serials_parse_inherit_and_round_trip() {
+    let primary = "0123456789abcdef0123456789abcdef01234567";
+    let subkey = "abcdef0123456789abcdef0123456789abcdef01";
+    let source = format!(
+        r#"
+version = 4
+
+[profiles.main]
+scopes = ["/tmp/persona-main"]
+name = "Synthetic Main"
+email = "main@example.invalid"
+
+[profiles.main.signing]
+fingerprint = "{primary}"
+signing_key = "{subkey}!"
+card_serials = ["12345678", "90ABCDEF"]
+public_key = "/tmp/main-public.asc"
+
+[profiles.child]
+extends = "main"
+scopes = ["/tmp/persona-child"]
+
+[profiles.replaced]
+extends = "main"
+scopes = ["/tmp/persona-replaced"]
+
+[profiles.replaced.signing]
+fingerprint = "{primary}"
+signing_key = "{primary}!"
+card_serials = ["aaaa1111"]
+public_key = "/tmp/replaced-public.asc"
+
+[profiles.software]
+extends = "main"
+scopes = ["/tmp/persona-software"]
+
+[profiles.software.signing]
+fingerprint = "{primary}"
+public_key = "/tmp/software-public.asc"
+card_serials = []
+"#
     );
+    let config = Config::parse(&source).expect("card-backed signing policy");
+    let main = config
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "main")
+        .unwrap();
+    let signing = main.git.signing.as_ref().unwrap();
+    assert_eq!(signing.fingerprint, primary);
+    assert_eq!(signing.git_signing_key(), format!("{subkey}!"));
+    assert_eq!(
+        signing.card_serials,
+        vec!["12345678".to_owned(), "90ABCDEF".to_owned()]
+    );
+
+    let child = config
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "child")
+        .unwrap();
+    assert_eq!(child.git.signing, main.git.signing);
+
+    let replaced = config
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "replaced")
+        .unwrap();
+    assert_eq!(
+        replaced.git.signing.as_ref().unwrap().card_serials,
+        vec!["aaaa1111".to_owned()]
+    );
+    assert_eq!(
+        replaced.git.signing.as_ref().unwrap().git_signing_key(),
+        format!("{primary}!")
+    );
+
+    let software = config
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "software")
+        .unwrap();
+    assert!(
+        software
+            .git
+            .signing
+            .as_ref()
+            .unwrap()
+            .card_serials
+            .is_empty()
+    );
+
+    let resolved = config.to_resolved_profile_v4_toml("main").unwrap();
+    assert!(resolved.contains(&format!("signing_key = \"{subkey}!\"")));
+    assert!(resolved.contains("12345678"));
+    assert!(resolved.contains("90ABCDEF"));
+    assert!(!resolved.contains("card_serials = []"));
+
+    let legacy = Config::parse(&format!(
+        "{MINIMAL_V4}\n[profiles.work.signing]\nfingerprint = \"{primary}\"\npublic_key = \"/tmp/public.asc\"\n"
+    ))
+    .unwrap();
+    let legacy_signing = legacy.profiles()[0].git.signing.as_ref().unwrap();
+    assert_eq!(legacy_signing.git_signing_key(), primary);
+    let rendered = legacy.to_resolved_v4_toml().unwrap();
+    assert!(!rendered.contains("signing_key"));
+    assert!(!rendered.contains("card_serials"));
+}
+
+#[test]
+fn signing_key_and_card_serials_are_validated() {
+    let base = r#"
+version = 4
+
+[profiles.work]
+scopes = ["/tmp/work"]
+name = "Synthetic"
+email = "synthetic@example.invalid"
+
+[profiles.work.signing]
+fingerprint = "0123456789abcdef0123456789abcdef01234567"
+public_key = "/tmp/public.asc"
+"#;
+    let short_key = format!("{base}signing_key = \"abcd!\"\n");
+    assert!(matches!(
+        Config::parse(&short_key),
+        Err(ConfigError::InvalidSigningKey { .. })
+    ));
+    let bang_on_primary = base.replace(
+        "0123456789abcdef0123456789abcdef01234567",
+        "0123456789abcdef0123456789abcdef01234567!",
+    );
+    assert!(matches!(
+        Config::parse(&bang_on_primary),
+        Err(ConfigError::InvalidSigningFingerprint { .. })
+    ));
+    let bad_serial = format!("{base}card_serials = [\"zzzz\"]\n");
+    assert!(matches!(
+        Config::parse(&bad_serial),
+        Err(ConfigError::InvalidCardSerial { .. })
+    ));
+    let duplicate = format!("{base}card_serials = [\"aaaa1111\", \"AAAA1111\"]\n");
+    assert!(matches!(
+        Config::parse(&duplicate),
+        Err(ConfigError::InvalidCardSerial { .. })
+    ));
+
+    let ssh = r#"
+version = 4
+
+[profiles.work]
+scopes = ["/tmp/work"]
+name = "Synthetic"
+email = "synthetic@example.invalid"
+
+[profiles.work.signing]
+format = "ssh"
+fingerprint = "SHA256:abcDEF0123+/="
+public_key = "/tmp/signing.pub"
+signing_key = "0123456789abcdef0123456789abcdef01234567!"
+"#;
+    assert!(matches!(
+        Config::parse(ssh),
+        Err(ConfigError::InvalidSigningKey { .. })
+    ));
+    let ssh_card = ssh.replace(
+        "signing_key = \"0123456789abcdef0123456789abcdef01234567!\"\n",
+        "card_serials = [\"12345678\"]\n",
+    );
+    assert!(matches!(
+        Config::parse(&ssh_card),
+        Err(ConfigError::InvalidCardSerial { .. })
+    ));
 }

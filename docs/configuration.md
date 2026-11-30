@@ -59,7 +59,50 @@ git.allow_force_with_lease = false
 
 ## Signing
 
-Signing is optional under `[profiles.<name>.signing]`. Provide a full `fingerprint` and `public_key` path (`~/` supported); `format` defaults to `"ssh"` when the fingerprint begins with `SHA256:` and `"openpgp"` otherwise. Persona never reads private key material. OpenPGP public-key files must be public-only exports.
+Signing is optional under `[profiles.<name>.signing]`. Provide a full `fingerprint` and `public_key` path (`~/` supported); `format` defaults to `"ssh"` when the fingerprint begins with `SHA256:` and `"openpgp"` otherwise. Persona never reads private key material. OpenPGP public-key files must be public-only exports. These fields are additive on schema v4: older v4 files that omit them keep the previous behavior.
+
+For OpenPGP, `fingerprint` is the **primary** 40-hex fingerprint. Audits compare it with GnuPG `VALIDSIG`. It is not the signing subkey.
+
+- `signing_key` (optional, OpenPGP only) is the key Git receives as `user.signingkey`. Use the signing subkey's 40-hex fingerprint and keep a trailing `!` when that exact subkey must be used (`ABCDEF...!`). When `signing_key` is omitted, Git uses `fingerprint`, as before.
+- `card_serials` (optional, OpenPGP only) is a list of up to eight YubiKey OpenPGP card serials (4–32 hex characters, the `Serial number` value from `gpg --card-status`). The same persona can list a current card and a backup card. An empty list clears inherited serials. When the list is omitted or empty, Persona does not touch a card.
+
+When `card_serials` is set, Persona reads the inserted card with `gpg --card-status` (honoring `GNUPGHOME`) before a managed `git commit`, `git tag` creation, `git push`, and before sequenced commits such as `cherry-pick` and `rebase`. `persona doctor` performs the same local read. `persona status` does not. A missing card, a serial outside the list, or more than one reported serial fails closed. The error names the profile and the expected serials. It does not include a PIN, PUK, or key material.
+
+Managed Git clears the environment and then forwards only the variables gpg-agent and pinentry need: `GNUPGHOME`, `GPG_TTY`, and `XDG_RUNTIME_DIR` everywhere, plus `DISPLAY`, `WAYLAND_DISPLAY`, and `DBUS_SESSION_BUS_ADDRESS` on Linux. macOS `pinentry-mac` is a Cocoa dialog started by the already-running gpg-agent and does not read `DISPLAY`, so Persona does not add a macOS-only display variable.
+
+SSH-format signing uses the persona's `agent_socket` when `[profiles.<name>.ssh]` (or one `ssh.extra` entry) configures a single socket. That socket replaces the ambient `SSH_AUTH_SOCK` for the signature. With no `agent_socket`, the ambient socket is left unchanged. Two different sockets on one persona fail closed at sign time.
+
+```toml
+[profiles.main]
+scopes = ["/tmp/persona-example/main"]
+name = "Synthetic Main"
+email = "main@example.invalid"
+
+[profiles.main.signing]
+format = "openpgp"
+fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567"
+signing_key = "ABCDEF0123456789ABCDEF0123456789ABCDEF01!"
+card_serials = ["12345678", "90ABCDEF"]
+public_key = "/tmp/persona-example/main-public.asc"
+
+[profiles.main.ssh]
+host = "github.com"
+fingerprint = "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+public_key = "/tmp/persona-example/main-auth.pub"
+agent_socket = "/tmp/persona-example/gnupg/S.gpg-agent.ssh"
+
+[profiles.opsec]
+scopes = ["/tmp/persona-example/opsec"]
+name = "Synthetic Opsec"
+email = "opsec@example.invalid"
+
+[profiles.opsec.signing]
+format = "openpgp"
+fingerprint = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+public_key = "/tmp/persona-example/opsec-public.asc"
+```
+
+`main` requires one of two OpenPGP cards (the current YubiKey and a backup enrolled later) and signs with an exact subkey. `opsec` is a software OpenPGP key on the same machine and does not set `card_serials` or `signing_key`. See [Troubleshooting](troubleshooting.md) for `gpg-agent` SSH support, `sshcontrol`, and card serial checks.
 
 ## Remotes, destinations, and publication policy
 

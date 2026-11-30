@@ -295,12 +295,32 @@ pub enum SigningFormat {
 #[serde(deny_unknown_fields)]
 pub struct SigningPolicy {
     /// Authorized OpenPGP primary or SSH key fingerprint.
+    ///
+    /// OpenPGP audits compare this primary fingerprint with `VALIDSIG`. It is
+    /// not the optional signing subkey.
     pub fingerprint: String,
     #[serde(default)]
     pub format: SigningFormat,
     /// Absolute path to an exported public-key file. It is imported into a
     /// temporary keyring; the user's GnuPG home is never consulted.
     pub public_key: PathBuf,
+    /// OpenPGP key passed to Git as `user.signingkey`. A trailing `!` is kept.
+    /// When absent, Git uses `fingerprint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
+    /// YubiKey OpenPGP card serials allowed for this persona. Empty means the
+    /// persona does not require a card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_serials: Vec<String>,
+}
+
+impl SigningPolicy {
+    /// Value written to Git `user.signingkey` for OpenPGP signing.
+    pub fn git_signing_key(&self) -> &str {
+        self.signing_key
+            .as_deref()
+            .unwrap_or(self.fingerprint.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -383,6 +403,12 @@ struct SigningPolicyV4 {
     format: Option<SigningFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_key: Option<PathBuf>,
+    /// OpenPGP subkey fingerprint, optional trailing `!`, written as Git `user.signingkey`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signing_key: Option<String>,
+    /// Allowed YubiKey OpenPGP card serials. Omitted or empty disables the card preflight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_serials: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -561,6 +587,8 @@ pub enum ConfigError {
     RelativeScopePath(PathBuf),
     EmptyIdentity { scope: String, role: String },
     InvalidSigningFingerprint { scope: String },
+    InvalidSigningKey { scope: String },
+    InvalidCardSerial { scope: String },
     RelativeSigningKey { scope: String, path: PathBuf },
     EmptyPushRemote { scope: String },
     EmptyPushDestinations { scope: String },
@@ -640,6 +668,14 @@ impl std::fmt::Display for ConfigError {
             Self::InvalidSigningFingerprint { scope } => write!(
                 f,
                 "profile/scope `{scope}` has an invalid signing key fingerprint"
+            ),
+            Self::InvalidSigningKey { scope } => write!(
+                f,
+                "profile/scope `{scope}` signing.signing_key must be a 40-hex OpenPGP fingerprint with an optional trailing '!' and is only valid for OpenPGP signing"
+            ),
+            Self::InvalidCardSerial { scope } => write!(
+                f,
+                "profile/scope `{scope}` signing.card_serials must be at most 8 unique 4-32 hex OpenPGP card serials and is only valid for OpenPGP signing"
             ),
             Self::RelativeSigningKey { scope, path } => write!(
                 f,
@@ -1525,6 +1561,12 @@ fn apply_profile_layer(
         if signing.public_key.is_some() {
             base.public_key = signing.public_key.clone();
         }
+        if signing.signing_key.is_some() {
+            base.signing_key = signing.signing_key.clone();
+        }
+        if signing.card_serials.is_some() {
+            base.card_serials = signing.card_serials.clone();
+        }
     }
 
     if let Some(git) = &layer.git {
@@ -1718,6 +1760,8 @@ fn materialize_profile(
             fingerprint,
             format,
             public_key,
+            signing_key: signing_v4.signing_key,
+            card_serials: signing_v4.card_serials.unwrap_or_default(),
         })
     } else {
         None
@@ -2255,6 +2299,9 @@ fn profile_to_v4(
                 fingerprint: Some(signing.fingerprint.clone()),
                 format: (signing.format != inferred).then_some(signing.format),
                 public_key: Some(preserved_key.unwrap_or_else(|| signing.public_key.clone())),
+                signing_key: signing.signing_key.clone(),
+                card_serials: (!signing.card_serials.is_empty())
+                    .then(|| signing.card_serials.clone()),
             });
         }
     }
@@ -2918,6 +2965,18 @@ fn validate_https_credential_policies(profile: &Profile) -> Result<(), ConfigErr
     Ok(())
 }
 
+fn valid_card_serials(serials: &[String]) -> bool {
+    serials.len() <= 8
+        && serials
+            .iter()
+            .all(|serial| crate::openpgp_card::valid_card_serial(serial))
+        && serials.iter().enumerate().all(|(index, serial)| {
+            serials[..index]
+                .iter()
+                .all(|earlier| !earlier.eq_ignore_ascii_case(serial))
+        })
+}
+
 fn validate_git_policy(scope: &str, git: &GitPolicy) -> Result<(), ConfigError> {
     validate_git_command_policy(scope, &git.commands)?;
     for (role, identity) in [("author", &git.author), ("committer", &git.committer)] {
@@ -2950,6 +3009,36 @@ fn validate_git_policy(scope: &str, git: &GitPolicy) -> Result<(), ConfigError> 
             return Err(ConfigError::InvalidSigningFingerprint {
                 scope: scope.to_owned(),
             });
+        }
+        match signing.format {
+            SigningFormat::OpenPgp => {
+                if signing
+                    .signing_key
+                    .as_deref()
+                    .is_some_and(|key| !crate::openpgp_card::valid_openpgp_signing_key(key))
+                {
+                    return Err(ConfigError::InvalidSigningKey {
+                        scope: scope.to_owned(),
+                    });
+                }
+                if !valid_card_serials(&signing.card_serials) {
+                    return Err(ConfigError::InvalidCardSerial {
+                        scope: scope.to_owned(),
+                    });
+                }
+            }
+            SigningFormat::Ssh => {
+                if signing.signing_key.is_some() {
+                    return Err(ConfigError::InvalidSigningKey {
+                        scope: scope.to_owned(),
+                    });
+                }
+                if !signing.card_serials.is_empty() {
+                    return Err(ConfigError::InvalidCardSerial {
+                        scope: scope.to_owned(),
+                    });
+                }
+            }
         }
         if signing.public_key.is_relative() {
             return Err(ConfigError::RelativeSigningKey {

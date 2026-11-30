@@ -64,7 +64,11 @@ enum Commands {
     Status(StatusArgs),
     /// Evaluate local status, outgoing Git push updates, or signed tag policy.
     Check(AuditArgs),
-    /// Run a verbose offline diagnostic audit of scope, Git, SSH, and shim state.
+    /// Run a verbose diagnostic audit of scope, Git, SSH, and shim state.
+    ///
+    /// When the active profile sets `signing.card_serials`, this also reads the
+    /// local OpenPGP card serial. It does not use the network. `status` does
+    /// not read the card.
     Doctor(StatusArgs),
     /// Execute a command with temporary managed Git/GitHub/SSH shims on PATH.
     Run(RunArgs),
@@ -970,6 +974,7 @@ fn main() -> ExitCode {
                     None,
                     None,
                     false,
+                    false,
                 )
             }
             Some(Commands::Status(args)) => {
@@ -995,6 +1000,7 @@ fn main() -> ExitCode {
                     args.strict,
                     None,
                     None,
+                    false,
                     false,
                 )
             }
@@ -1025,6 +1031,7 @@ fn main() -> ExitCode {
                             args.strict,
                             None,
                             None,
+                            false,
                             false,
                         )
                     }
@@ -1075,6 +1082,7 @@ fn main() -> ExitCode {
                             Some(request),
                             handoff_binding,
                             args.online_verified,
+                            false,
                         )?;
                         if exit == 0 {
                             if let Some(path) = primary_handoff {
@@ -1123,6 +1131,7 @@ fn main() -> ExitCode {
                     None,
                     None,
                     false,
+                    true,
                 )
             }
             Some(Commands::Run(args)) => run_launcher(args),
@@ -1376,7 +1385,7 @@ _persona() {{
     commands=(
         'status:Show the resolved Persona scope, profile, and local status'
         'check:Evaluate local status, outgoing push updates, or signed tag policy'
-        'doctor:Run a verbose offline diagnostic audit'
+        'doctor:Run a verbose diagnostic audit, including the OpenPGP card when configured'
         'run:Execute a command with temporary managed shims on PATH'
         'setup:Create the initial private Persona configuration'
         'config:Migrate or roll back Persona configuration'
@@ -1854,6 +1863,33 @@ fn integration_coverage_findings(directory: &Path) -> Vec<persona::report::Findi
 }
 
 #[allow(clippy::too_many_arguments)]
+fn openpgp_card_finding(
+    profile: &str,
+    signing: &persona::config::SigningPolicy,
+) -> persona::report::Finding {
+    let expected = signing.card_serials.join(", ");
+    match persona::openpgp_card::require_matching_card(
+        gpg_executable().as_deref(),
+        profile,
+        &signing.card_serials,
+    ) {
+        Ok(serial) => persona::report::Finding::pass(
+            "openpgp.card.serial",
+            expected,
+            serial,
+            "local OpenPGP card serial matches this profile; no PIN or key material was read",
+        ),
+        Err(message) => persona::report::Finding::status(
+            "openpgp.card.serial",
+            Status::Fail,
+            Some(expected),
+            None,
+            message,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_status(
     config_path: &Path,
     directory: &Path,
@@ -1863,6 +1899,7 @@ fn show_status(
     push: Option<PushRequest>,
     handoff_binding: Option<persona::push_handoff::HandoffGithubBinding>,
     online_verified: bool,
+    probe_card: bool,
 ) -> Result<u8, String> {
     let current_directory = std::env::current_dir()
         .map_err(|error| format!("cannot determine current directory: {error}"))?;
@@ -2047,6 +2084,18 @@ fn show_status(
             ),
         };
         findings.push(finding);
+    }
+    if probe_card {
+        if let Some(profile) = selected_profile {
+            if let Some(signing) = profile
+                .git
+                .signing
+                .as_ref()
+                .filter(|signing| !signing.card_serials.is_empty())
+            {
+                findings.push(openpgp_card_finding(&profile.name, signing));
+            }
+        }
     }
     let mut report = Report::new(findings);
     if strict {
@@ -3212,6 +3261,19 @@ fn profile_command(command: ProfileCommands) -> Result<u8, String> {
     }
 }
 
+fn preserved_openpgp_signing_extras(
+    format: persona::config::SigningFormat,
+    previous: Option<&persona::config::SigningPolicy>,
+) -> (Option<String>, Vec<String>) {
+    if format != persona::config::SigningFormat::OpenPgp {
+        return (None, Vec::new());
+    }
+    previous
+        .filter(|policy| policy.format == persona::config::SigningFormat::OpenPgp)
+        .map(|policy| (policy.signing_key.clone(), policy.card_serials.clone()))
+        .unwrap_or_else(|| (None, Vec::new()))
+}
+
 fn profile_from_args(
     args: ProfileEditArgs,
     existing: Option<&Profile>,
@@ -3261,45 +3323,70 @@ fn profile_from_args(
             args.public_key,
             existing.and_then(|profile| profile.git.signing.as_ref()),
         ) {
-            (Some(fingerprint), Some(public_key), prev) => Some(persona::config::SigningPolicy {
-                fingerprint,
-                format: match args.signing_format.as_deref() {
+            (Some(fingerprint), Some(public_key), prev) => {
+                let format = match args.signing_format.as_deref() {
                     Some("openpgp") => persona::config::SigningFormat::OpenPgp,
                     Some("ssh") => persona::config::SigningFormat::Ssh,
                     Some(_) => return Err("--signing-format must be `openpgp` or `ssh`".to_owned()),
                     None => prev.map_or(persona::config::SigningFormat::OpenPgp, |s| s.format),
-                },
-                public_key,
-            }),
-            (Some(fingerprint), None, Some(prev)) => Some(persona::config::SigningPolicy {
-                fingerprint,
-                format: match args.signing_format.as_deref() {
+                };
+                let (signing_key, card_serials) = preserved_openpgp_signing_extras(format, prev);
+                Some(persona::config::SigningPolicy {
+                    fingerprint,
+                    format,
+                    public_key,
+                    signing_key,
+                    card_serials,
+                })
+            }
+            (Some(fingerprint), None, Some(prev)) => {
+                let format = match args.signing_format.as_deref() {
                     Some("openpgp") => persona::config::SigningFormat::OpenPgp,
                     Some("ssh") => persona::config::SigningFormat::Ssh,
                     Some(_) => return Err("--signing-format must be `openpgp` or `ssh`".to_owned()),
                     None => prev.format,
-                },
-                public_key: prev.public_key.clone(),
-            }),
-            (None, Some(public_key), Some(prev)) => Some(persona::config::SigningPolicy {
-                fingerprint: prev.fingerprint.clone(),
-                format: match args.signing_format.as_deref() {
+                };
+                let (signing_key, card_serials) =
+                    preserved_openpgp_signing_extras(format, Some(prev));
+                Some(persona::config::SigningPolicy {
+                    fingerprint,
+                    format,
+                    public_key: prev.public_key.clone(),
+                    signing_key,
+                    card_serials,
+                })
+            }
+            (None, Some(public_key), Some(prev)) => {
+                let format = match args.signing_format.as_deref() {
                     Some("openpgp") => persona::config::SigningFormat::OpenPgp,
                     Some("ssh") => persona::config::SigningFormat::Ssh,
                     Some(_) => return Err("--signing-format must be `openpgp` or `ssh`".to_owned()),
                     None => prev.format,
-                },
-                public_key,
-            }),
-            (None, None, Some(prev)) if args.signing_format.is_some() => {
+                };
+                let (signing_key, card_serials) =
+                    preserved_openpgp_signing_extras(format, Some(prev));
                 Some(persona::config::SigningPolicy {
                     fingerprint: prev.fingerprint.clone(),
-                    format: match args.signing_format.as_deref() {
-                        Some("openpgp") => persona::config::SigningFormat::OpenPgp,
-                        Some("ssh") => persona::config::SigningFormat::Ssh,
-                        _ => return Err("--signing-format must be `openpgp` or `ssh`".to_owned()),
-                    },
+                    format,
+                    public_key,
+                    signing_key,
+                    card_serials,
+                })
+            }
+            (None, None, Some(prev)) if args.signing_format.is_some() => {
+                let format = match args.signing_format.as_deref() {
+                    Some("openpgp") => persona::config::SigningFormat::OpenPgp,
+                    Some("ssh") => persona::config::SigningFormat::Ssh,
+                    _ => return Err("--signing-format must be `openpgp` or `ssh`".to_owned()),
+                };
+                let (signing_key, card_serials) =
+                    preserved_openpgp_signing_extras(format, Some(prev));
+                Some(persona::config::SigningPolicy {
+                    fingerprint: prev.fingerprint.clone(),
+                    format,
                     public_key: prev.public_key.clone(),
+                    signing_key,
+                    card_serials,
                 })
             }
             (None, None, prev) if args.signing_format.is_none() => prev.cloned(),

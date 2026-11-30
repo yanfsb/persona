@@ -1,0 +1,11 @@
+Reader ...........: Yubico YubiKey OTP FIDO CCID 00 00
+Application ID ...: D2760001240103040006FFFFFFFF0000
+Application type .: OpenPGP
+Version ..........: 3.4
+Manufacturer .....: Yubico
+Serial number ....: FFFFFFFF
+Name of cardholder: [not set]
+Language prefs ...: [not set]
+URL of public key : [not set]
+Signature PIN ....: not forced
+Key attributes ...: ed25519 cv25519 ed25519
