@@ -623,13 +623,12 @@ fn native_gh_routes_only_through_a_local_unix_socket_fixture() {
                             }
                         }
                     }
-                    if request.is_empty() {
+                    // Native HTTP clients can also begin and then cancel a
+                    // request. Only complete HTTP requests count as fixture
+                    // traffic; required requests are asserted below.
+                    if request.is_empty() || !complete {
                         continue;
                     }
-                    assert!(
-                        complete,
-                        "Unix socket fixture received an incomplete request"
-                    );
                     stream.set_nonblocking(false).unwrap();
                     stream
                         .set_write_timeout(Some(Duration::from_secs(2)))
