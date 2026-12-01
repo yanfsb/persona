@@ -6,12 +6,12 @@ This matrix distinguishes source implementation, local tests, and hosted CI. A t
 
 | Item | Current evidence | Status |
 |---|---|---|
-| Version | `0.3.0-rc.1`; previous stable at [`releases/v0.2.0.md`](releases/v0.2.0.md); candidate note at [`releases/v0.3.0-rc.1.md`](releases/v0.3.0-rc.1.md) | Release candidate; exact-final-commit hosted CI and published-source checks are pending |
+| Version | `0.3.0-rc.2`; previous stable at [`releases/v0.2.0.md`](releases/v0.2.0.md); candidate note at [`releases/v0.3.0-rc.2.md`](releases/v0.3.0-rc.2.md) | Release candidate; exact-final-commit hosted CI and published-source checks are pending |
 | Declared targets | Apple Silicon macOS, Linux arm64, Linux x86_64 (`Cargo.toml`, CI matrix) | Target declaration only |
 | CI-fix branch | Run [43128664622](https://github.com/yanfsb/persona/actions/runs/43128664622), commit `e61a72d` on `fix/ci-fixtures` | Passed on Linux x86_64, Linux arm64, and macOS arm64; this run predates subsequent candidates. |
 | Merged open-source-preparation baseline | Run [43489260619](https://github.com/yanfsb/persona/actions/runs/43489260619), merge commit `d43baba` on `main` | Passed on Linux x86_64, Linux arm64, and macOS arm64, including the workflow Nix checks. |
 | RC3 baseline (`v0.1.1-rc.3`) | Run [440061...](https://github.com/yanfsb/persona/tags/v0.1.1-rc.3) / commit `2fc6902` on `main` | Passed all three platforms including Nix before the `0.2.0-rc.1` command-policy and guardrail redesign. |
-| `v0.3.0-rc.1` local checks | `just check`, `just build`, and local `nix flake check` | Passed on macOS arm64; Linux checks and exact-final-commit hosted CI are pending, as are published-source/asset checks. |
+| `v0.3.0-rc.2` local checks | `just check`, `just build`, and local `nix flake check` | Passed on macOS arm64; Linux checks and exact-final-commit hosted CI are pending, as are published-source/asset checks. |
 | Earlier failed run | Run `42851871730`: Linux stale-ref race assertion and macOS key-staging fixture failed | Historical failures resolved by the CI-fix branch; preserve the RC1 release-time record below. |
 | Earlier real-provider pilot | Account binding, repository metadata read, and SSH fetch were checked in a limited local pilot | That pilot did **not** exercise managed publication or production use. Subsequent release-specific publication evidence belongs in the published prerelease record. |
 | Private vulnerability reporting | GitHub API readback reports the channel enabled; repository owner `yanfsb` has admin access | Channel enabled. Notification delivery and monitoring are not independently observable from this workflow; confirm maintainer coverage before making support commitments. |

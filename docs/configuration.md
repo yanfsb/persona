@@ -154,7 +154,7 @@ deny = ["curl"]
 
 ## SSH transports and external HTTPS credentials
 
-`[profiles.<name>.ssh]` configures managed SSH transport. Provide `host = "github.com"` or `hosts = ["github.com", "forge.example.invalid"]` to share one key across multiple hosts; `user` defaults to `"git"`, `port` defaults to `22`, `known_hosts_file` defaults to `~/.ssh/known_hosts`, and `public_key` defaults to `<identity_file>.pub` when `identity_file` is set. Use `[[profiles.<name>.ssh.extra]]` when an additional host requires a different key, user, port, or `agent_socket`. Duplicate `(host, user, port)` selectors are rejected.
+`[profiles.<name>.ssh]` configures managed SSH transport. Provide `host = "github.com"` or `hosts = ["github.com", "forge.example.invalid"]` to share one key across multiple hosts; `user` defaults to `"git"`, `port` defaults to `22`, `known_hosts_file` defaults to `~/.ssh/known_hosts`, and `public_key` defaults to `<identity_file>.pub` when `identity_file` is set. During managed Git network operations, SSH policy `~/` paths and defaults resolve against the original user home (`PERSONA_REAL_HOME`), even though Git itself runs with an isolated `HOME`. Use `[[profiles.<name>.ssh.extra]]` when an additional host requires a different key, user, port, or `agent_socket`. Duplicate `(host, user, port)` selectors are rejected.
 
 ```toml
 [profiles.example.ssh]

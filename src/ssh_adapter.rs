@@ -5,7 +5,15 @@ use crate::runtime::{
     ssh_keygen_executable, status_exit_code, validate_managed_shim_directory,
     wait_child_ignoring_sigint,
 };
+use std::ffi::OsStr;
 use std::path::PathBuf;
+
+fn managed_policy_home(real_home: Option<&OsStr>, process_home: Option<&OsStr>) -> Option<PathBuf> {
+    real_home
+        .filter(|home| !home.is_empty())
+        .or(process_home)
+        .map(PathBuf::from)
+}
 
 pub fn select_managed_ssh_policy<'a>(
     policies: &[&'a SshPolicy],
@@ -258,7 +266,13 @@ pub fn run_managed_ssh() -> Result<u8, String> {
         }
         None => resolve_config_path(None)?,
     };
-    let config = Config::load(&config_path).map_err(|_| "cannot load Persona policy".to_owned())?;
+    let real_home = std::env::var_os("PERSONA_REAL_HOME");
+    let process_home = std::env::var_os("HOME");
+    let policy_home = managed_policy_home(real_home.as_deref(), process_home.as_deref());
+    let config_contents = std::fs::read_to_string(&config_path)
+        .map_err(|_| "cannot load Persona policy".to_owned())?;
+    let config = Config::parse_with_home(&config_contents, policy_home.as_deref())
+        .map_err(|_| "cannot load Persona policy".to_owned())?;
     let cwd =
         std::env::current_dir().map_err(|_| "cannot resolve SSH working directory".to_owned())?;
     let git = git_executable();
@@ -343,4 +357,58 @@ pub fn run_managed_ssh() -> Result<u8, String> {
     let status = wait_child_ignoring_sigint(&mut command)
         .map_err(|_| "cannot spawn managed SSH transport".to_owned())?;
     Ok(status_exit_code(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::managed_policy_home;
+    use crate::config::Config;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn managed_policy_home_falls_back_to_process_home_without_real_home() {
+        let isolated_home = OsStr::new("/tmp/persona-isolated-home");
+        assert_eq!(
+            managed_policy_home(None, Some(isolated_home)),
+            Some(PathBuf::from("/tmp/persona-isolated-home"))
+        );
+    }
+
+    #[test]
+    fn ssh_default_paths_resolve_against_real_home_when_git_home_is_isolated() {
+        let real_home = OsStr::new("/Users/synthetic");
+        let isolated_home = OsStr::new("/tmp/persona-isolated-home");
+        let home = managed_policy_home(Some(real_home), Some(isolated_home));
+        assert_eq!(home, Some(PathBuf::from("/Users/synthetic")));
+
+        let source = r#"
+version = 4
+
+[profiles.work]
+scopes = ["/tmp/persona-work"]
+name = "Synthetic"
+email = "synthetic@example.invalid"
+
+[profiles.work.ssh]
+host = "github.com"
+fingerprint = "SHA256:abcDEF0123+/="
+identity_file = "~/.ssh/id_ed25519"
+"#;
+        let config = Config::parse_with_home(source, home.as_deref()).unwrap();
+        let profile = config.profiles().first().unwrap();
+        let ssh = profile.ssh.as_ref().unwrap();
+        assert_eq!(
+            ssh.identity_file,
+            Some(PathBuf::from("/Users/synthetic/.ssh/id_ed25519"))
+        );
+        assert_eq!(
+            ssh.public_key,
+            PathBuf::from("/Users/synthetic/.ssh/id_ed25519.pub")
+        );
+        assert_eq!(
+            ssh.known_hosts_file,
+            PathBuf::from("/Users/synthetic/.ssh/known_hosts")
+        );
+    }
 }
