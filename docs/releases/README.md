@@ -1,5 +1,6 @@
 # Release notes
 
+- [Persona v0.3.0-rc.3](v0.3.0-rc.3.md) — allow the bounded non-redirecting Git globals needed by Gitsigns.
 - [Persona v0.3.0-rc.2](v0.3.0-rc.2.md) — resolve SSH policy defaults against the real home while managed Git isolates network `HOME`.
 - [Persona v0.3.0-rc.1](v0.3.0-rc.1.md) — OpenPGP card serial preflight, exact signing subkeys, and per-profile signing-agent selection.
 - [Persona v0.2.0](v0.2.0.md) — first stable release: concise configuration schema v4 (`[profiles.<name>]`, `extends`, inline scopes, `~/`, forge shorthands, smart defaults, `persona config path|validate|show|edit`), bare `--force-with-lease` lease resolution, opt-in `allow_force_push`, and `gh repo create`/`clone` guardrails.

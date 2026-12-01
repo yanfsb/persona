@@ -348,10 +348,14 @@ pub fn normalize_ref(reference: &str, source: bool) -> Result<String, &'static s
     Ok(reference)
 }
 
-fn is_safe_global_config_override(entry: &str) -> bool {
-    let Some((key, _value)) = entry.split_once('=') else {
-        return false;
-    };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SafeGlobalConfigOverride {
+    AnyCommand,
+    DiffOnly,
+}
+
+fn safe_global_config_override(entry: &str) -> Option<SafeGlobalConfigOverride> {
+    let (key, value) = entry.split_once('=')?;
     let key = key.trim().to_ascii_lowercase();
     const SAFE_PREFIXES: &[&str] = &["color.", "advice.", "diff.", "log.", "status."];
     const BLOCKED_EXACT_OR_SUB: &[&str] = &["diff.external", "diff.guitool", "diff.tool"];
@@ -359,9 +363,18 @@ fn is_safe_global_config_override(entry: &str) -> bool {
         || key.ends_with(".textconv")
         || key.ends_with(".command")
     {
-        return false;
+        return None;
     }
-    SAFE_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+    if (key == "gc.auto" && value == "0") || (key == "core.quotepath" && value == "off") {
+        return Some(SafeGlobalConfigOverride::AnyCommand);
+    }
+    if key == "core.safecrlf" && value == "false" {
+        return Some(SafeGlobalConfigOverride::DiffOnly);
+    }
+    SAFE_PREFIXES
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+        .then_some(SafeGlobalConfigOverride::AnyCommand)
 }
 
 impl GitInvocation {
@@ -372,6 +385,7 @@ impl GitInvocation {
         let mut work_tree = None;
         let mut global_arguments = Vec::new();
         let mut native_arguments = Vec::new();
+        let mut diff_only_override = false;
         let mut command_seen = false;
 
         while let Some(argument) = arguments.next() {
@@ -440,14 +454,17 @@ impl GitInvocation {
                 let Some(entry_str) = entry.to_str() else {
                     return Err(ParseError::UnsupportedGlobalOption);
                 };
-                if !is_safe_global_config_override(entry_str) {
-                    return Err(ParseError::UnsupportedGlobalOption);
+                match safe_global_config_override(entry_str) {
+                    Some(SafeGlobalConfigOverride::AnyCommand) => {}
+                    Some(SafeGlobalConfigOverride::DiffOnly) => diff_only_override = true,
+                    None => return Err(ParseError::UnsupportedGlobalOption),
                 }
                 global_arguments.push(OsString::from("-c"));
                 global_arguments.push(entry);
                 continue;
             }
             if argument == "--no-pager"
+                || argument == "--no-optional-locks"
                 || argument == "-P"
                 || argument == "--literal-pathspecs"
                 || argument == "--paginate"
@@ -475,6 +492,11 @@ impl GitInvocation {
 
         if !command_seen {
             return Err(ParseError::MissingSubcommand);
+        }
+        if diff_only_override
+            && native_arguments.first().and_then(|value| value.to_str()) != Some("diff")
+        {
+            return Err(ParseError::UnsupportedGlobalOption);
         }
         Ok(Self {
             directory_changes,
@@ -553,6 +575,90 @@ mod tests {
     }
 
     #[test]
+    fn accepts_gitsigns_global_git_arguments() {
+        let parsed = GitInvocation::parse(args(&[
+            "--no-pager",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "color.diff=false",
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--abbrev-ref",
+            "HEAD",
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            parsed.global_arguments,
+            args(&[
+                "--no-pager",
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "core.quotepath=off",
+                "-c",
+                "color.ui=false",
+                "-c",
+                "color.diff=false",
+            ])
+        );
+        assert_eq!(
+            parsed.arguments,
+            args(&[
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--abbrev-ref",
+                "HEAD",
+            ])
+        );
+        assert_eq!(parsed.subcommand().unwrap(), GitSubcommand::RevParse);
+
+        let external_diff = GitInvocation::parse(args(&[
+            "--no-pager",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "color.diff=false",
+            "-c",
+            "core.safecrlf=false",
+            "diff",
+            "--color=never",
+            "--no-indent-heuristic",
+            "--diff-algorithm=myers",
+            "--patch-with-raw",
+            "--unified=0",
+            "/tmp/compare",
+            "/tmp/buffer",
+        ]))
+        .unwrap();
+        assert_eq!(
+            external_diff.subcommand().unwrap(),
+            GitSubcommand::Other("diff".into())
+        );
+        assert_eq!(
+            external_diff.global_arguments.last().unwrap(),
+            "core.safecrlf=false"
+        );
+    }
+
+    #[test]
     fn rejects_missing_and_unsafe_global_options() {
         assert_eq!(
             GitInvocation::parse(args(&["-C"])),
@@ -563,6 +669,10 @@ mod tests {
             vec!["-c", "user.email=wrong@example.invalid", "commit"],
             vec!["-c", "credential.helper=store", "fetch"],
             vec!["-c", "core.sshCommand=evil", "fetch"],
+            vec!["-c", "core.safecrlf=false", "status"],
+            vec!["-c", "core.safecrlf=true", "diff"],
+            vec!["-c", "gc.auto=1", "status"],
+            vec!["-c", "core.quotepath=on", "status"],
             vec!["-c", "diff.external=evil", "diff"],
             vec!["--exec-path=/tmp/evil", "status"],
         ] {

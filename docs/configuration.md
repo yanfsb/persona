@@ -150,7 +150,7 @@ deny = ["curl"]
 
 - `mode = "denylist"` (the default when neither `mode` nor `allow` is set) allows day-to-day commands unless matched by `deny`, while still enforcing all identity, signing, destination, credential, and SSH guardrails.
 - `mode = "allowlist"` (also the default when `allow = [...]` is set without `mode`) permits only commands matching `allow` and not matched by `deny`. `allow = []` denies every command.
-- `deny` rules always take precedence over `allow` rules and accept subcommand prefixes (`fetch` blocks `fetch.all`), trailing wildcards (`tag.*`), and command+flag rules (`push --force`). Review the [managed command reference](managed-commands.md) and [security boundaries](security-model.md).
+- `deny` rules always take precedence over `allow` rules and accept subcommand prefixes (`fetch` blocks `fetch.all`), trailing wildcards (`tag.*`), and command+flag rules (`push --force`). These profile rules govern subcommands and semantic selectors, not Git's global options; the managed adapter separately applies its bounded global-option parser. Review the [managed command reference](managed-commands.md) and [security boundaries](security-model.md).
 
 ## SSH transports and external HTTPS credentials
 

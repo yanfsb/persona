@@ -1196,6 +1196,116 @@ fn run_routes_local_git_through_managed_adapter_and_blocks_network_commands() {
         .unwrap();
     assert_eq!(everyday_status.status.code(), Some(0));
 
+    let gitsigns_rev_parse = persona_command(temporary.path())
+        .env("PERSONA_GIT", &git)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["run", "--config"])
+        .arg(&config)
+        .args(["--cwd"])
+        .arg(&repo)
+        .args([
+            "--",
+            "git",
+            "--no-pager",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "color.diff=false",
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--abbrev-ref",
+            "HEAD",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        gitsigns_rev_parse.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&gitsigns_rev_parse.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&gitsigns_rev_parse.stdout)
+            .contains(&fs::canonicalize(&repo).unwrap().display().to_string())
+    );
+
+    let gitsigns_diff = persona_command(temporary.path())
+        .env("PERSONA_GIT", &git)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["run", "--config"])
+        .arg(&config)
+        .args(["--cwd"])
+        .arg(&repo)
+        .args([
+            "--",
+            "git",
+            "--no-pager",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "color.diff=false",
+            "-c",
+            "core.safecrlf=false",
+            "diff",
+            "--check",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        gitsigns_diff.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&gitsigns_diff.stderr)
+    );
+
+    let deny_config = temporary.path().join("deny-policy.toml");
+    write_policy(&deny_config, &repo);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&deny_config)
+        .unwrap()
+        .write_all(b"\n[profiles.work.git.commands]\nmode = \"denylist\"\ndeny = [\"rev-parse\"]\n")
+        .unwrap();
+    let denied_rev_parse = persona_command(temporary.path())
+        .env("PERSONA_GIT", &git)
+        .env("PATH", "/usr/bin:/bin")
+        .args(["run", "--config"])
+        .arg(&deny_config)
+        .args(["--cwd"])
+        .arg(&repo)
+        .args([
+            "--",
+            "git",
+            "--no-pager",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "core.quotepath=off",
+            "rev-parse",
+            "--show-toplevel",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(denied_rev_parse.status.code(), Some(126));
+    assert!(
+        String::from_utf8_lossy(&denied_rev_parse.stderr).contains("blocked by profile deny rule")
+    );
+
     let echo = temporary.path().join("echo-child");
     fs::write(
         &echo,
