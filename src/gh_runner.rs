@@ -481,8 +481,11 @@ pub fn run_managed_gh() -> Result<u8, String> {
         .token_for_binding(binding)
         .map_err(|_| "cannot safely verify the selected native GitHub account".to_owned())?
         .ok_or_else(|| {
-            "selected native GitHub credential does not match the enrolled account binding"
-                .to_owned()
+            crate::credential::binding_mismatch_guidance(
+                &profile.name,
+                &binding.host,
+                &binding.account_id,
+            )
         })?;
 
     if let (Some(merge), Some(rule)) = (&request.merge, merge_rule) {

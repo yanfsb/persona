@@ -1,5 +1,6 @@
 # Release notes
 
+- [Persona v0.3.0-rc.4](v0.3.0-rc.4.md) — same-account GitHub credential renewal without losing profile policy, actionable push diagnostics, and PATH coverage in status.
 - [Persona v0.3.0-rc.3](v0.3.0-rc.3.md) — allow the bounded non-redirecting Git globals needed by Gitsigns.
 - [Persona v0.3.0-rc.2](v0.3.0-rc.2.md) — resolve SSH policy defaults against the real home while managed Git isolates network `HOME`.
 - [Persona v0.3.0-rc.1](v0.3.0-rc.1.md) — OpenPGP card serial preflight, exact signing subkeys, and per-profile signing-agent selection.

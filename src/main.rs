@@ -501,7 +501,7 @@ enum ScopeCommands {
 
 #[derive(Subcommand)]
 enum AuthCommands {
-    /// Explicitly contact GitHub to bind the currently selected native gh account.
+    /// Explicitly contact GitHub to bind or renew the selected native gh account (renewal requires the same account ID).
     Enroll {
         /// Profile name to bind the GitHub account to.
         #[arg(long)]
@@ -2073,7 +2073,15 @@ fn show_status(
                 Status::Unknown,
                 Some(binding.account_id.clone()),
                 None,
-                "offline diagnostic does not query native credentials; run `persona auth verify` or use the managed operation",
+                if push.is_some() {
+                    format!(
+                        "no authenticated primary push handoff is present for profile `{}`. A normal managed push creates one before the pre-push hook; if this came from a hook, invoke push through the Persona-managed `git` PATH shim. Run `persona auth verify --profile {}` for local account selection",
+                        selected_profile.map_or("unknown", |profile| profile.name.as_str()),
+                        selected_profile.map_or("<profile>", |profile| profile.name.as_str())
+                    )
+                } else {
+                    "offline diagnostic does not query native credentials; run `persona auth verify` or use the managed operation".to_owned()
+                },
             ),
             _ => persona::report::Finding::status(
                 "github.credential.binding",
@@ -2227,6 +2235,27 @@ fn print_text(
             {
                 println!("profile: {}", policy.profile);
             }
+        }
+        for command in ["git", "gh"] {
+            match persona::installer::path_command(command) {
+                Some((path, true)) => println!("{command} PATH: Persona shim ({})", path.display()),
+                Some((path, false)) => println!(
+                    "{command} PATH: not verified as Persona shim ({})",
+                    path.display()
+                ),
+                None => println!("{command} PATH: not found"),
+            }
+        }
+        if let Some(hook) = report
+            .findings
+            .iter()
+            .find(|finding| finding.property == "integration.pre_push_hook")
+        {
+            println!(
+                "pre-push hook: {} — {}",
+                style_status(&format!("{:?}", hook.status), hook.status, color),
+                hook.coverage_reason
+            );
         }
         if let Some(decision) = decision {
             println!(
@@ -3912,9 +3941,13 @@ fn auth_command(command: AuthCommands) -> Result<u8, String> {
                 .map_err(|error| format!("unsafe private configuration: {error}"))?;
             let config = Config::load(&paths.config_file)
                 .map_err(|error| format!("cannot load private configuration: {error}"))?;
-            if !config.profiles().iter().any(|item| item.name == profile) {
-                return Err(format!("profile `{profile}` does not exist"));
-            }
+            let previous_binding = config
+                .profiles()
+                .iter()
+                .find(|item| item.name == profile)
+                .ok_or_else(|| format!("profile `{profile}` does not exist"))?
+                .github
+                .clone();
             let gh = gh_executable().ok_or_else(|| {
                 "cannot find gh; set PERSONA_GH to an absolute gh executable".to_owned()
             })?;
@@ -3932,7 +3965,25 @@ fn auth_command(command: AuthCommands) -> Result<u8, String> {
                 .find(|item| item.name == profile)
                 .cloned()
                 .ok_or_else(|| format!("profile `{profile}` was removed during enrollment"))?;
-            updated.github = Some(binding.clone());
+            if updated.github != previous_binding {
+                return Err(format!(
+                    "profile `{profile}` GitHub binding changed during enrollment; no configuration was written"
+                ));
+            }
+            if let Some(previous) = &previous_binding {
+                if previous.host != binding.host || previous.account_id != binding.account_id {
+                    return Err(format!(
+                        "GitHub enrollment resolved account ID {} on {}, but profile `{profile}` is bound to account ID {} on {}; no configuration was written",
+                        binding.account_id, binding.host, previous.account_id, previous.host
+                    ));
+                }
+                let mut renewed = previous.clone();
+                renewed.account_selector = binding.account_selector.clone();
+                renewed.token_fingerprint = binding.token_fingerprint.clone();
+                updated.github = Some(renewed);
+            } else {
+                updated.github = Some(binding.clone());
+            }
             config
                 .update_profile(updated)
                 .map_err(|error| format!("cannot bind GitHub account: {error}"))?;
@@ -4004,7 +4055,12 @@ fn auth_command(command: AuthCommands) -> Result<u8, String> {
                         );
                     } else {
                         println!(
-                            "BLOCK: selected native credential does not match profile `{profile}`."
+                            "BLOCK: {}",
+                            persona::credential::binding_mismatch_guidance(
+                                &profile,
+                                &binding.host,
+                                &binding.account_id,
+                            )
                         );
                     }
                     Ok(1)

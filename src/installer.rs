@@ -37,6 +37,22 @@ pub fn coverage_state() -> &'static str {
     }
 }
 
+/// Resolve the first executable for a command without invoking it. The boolean
+/// is true only when that executable is the current Persona dispatcher itself.
+pub fn path_command(name: &str) -> Option<(PathBuf, bool)> {
+    if !matches!(name, "git" | "gh") {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    let executable = std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|candidate| is_executable_file(candidate))?;
+    let is_persona = crate::runtime::persona_dispatcher_executable()
+        .ok()
+        .is_some_and(|dispatcher| fs::canonicalize(&executable).ok().as_ref() == Some(&dispatcher));
+    Some((executable, is_persona))
+}
+
 fn shims_resolve_first(bin_directory: &Path) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;

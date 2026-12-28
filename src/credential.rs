@@ -151,6 +151,12 @@ pub fn requires_github_binding(destination_host: Option<&str>, binding_host: Opt
     is_known_github_host(host) || binding_host.is_some_and(|bound| bound.eq_ignore_ascii_case(host))
 }
 
+pub fn binding_mismatch_guidance(profile: &str, host: &str, account_id: &str) -> String {
+    format!(
+        "selected GitHub credential does not match the enrolled account for profile `{profile}` (ID {account_id} on {host}). If this is the same account with a renewed token, run `persona auth enroll --profile {profile} --host {host} --user <GH_USER> --confirm-online`; Persona updates the credential binding only when GitHub confirms the same account ID. A different account remains blocked."
+    )
+}
+
 pub struct GithubSelector {
     executable: PathBuf,
     host: String,
@@ -1317,6 +1323,13 @@ mod tests {
             std::io::ErrorKind::WouldBlock,
             "curl must not send a redirected request or the authorization header"
         );
+    }
+
+    #[test]
+    fn binding_mismatch_guidance_keeps_the_bound_host_in_the_recovery_command() {
+        let guidance = super::binding_mismatch_guidance("work", "forge.example.invalid", "4242");
+        assert!(guidance.contains("--profile work --host forge.example.invalid"));
+        assert!(guidance.contains("same account ID"));
     }
 
     #[test]

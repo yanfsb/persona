@@ -1908,11 +1908,14 @@ token_fingerprint = "hmac-sha256:{}"
         .find(|finding| finding["property"] == "github.credential.binding")
         .unwrap();
     assert_eq!(finding["status"], "UNKNOWN");
+    let reason = finding["coverage_reason"].as_str().unwrap();
     assert!(
-        finding["coverage_reason"]
-            .as_str()
-            .unwrap()
-            .contains("offline diagnostic does not query native credentials")
+        reason.contains("no authenticated primary push handoff"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("Persona-managed `git` PATH shim"),
+        "{reason}"
     );
 }
 
@@ -2372,10 +2375,10 @@ fn managed_github_push_creates_and_consumes_primary_handoff_with_synthetic_crede
     let home = temporary.path().join("home");
     let xdg = temporary.path().join("xdg-config");
     let state = temporary.path().join("state");
-    let gh_config = temporary.path().join("gh-config");
+    let gh_config = xdg.join("gh");
     let repo = temporary.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
-    fs::create_dir(&gh_config).unwrap();
+    fs::create_dir_all(&gh_config).unwrap();
     fs::set_permissions(&gh_config, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
         gh_config.join("hosts.yml"),
@@ -2401,6 +2404,8 @@ fn managed_github_push_creates_and_consumes_primary_handoff_with_synthetic_crede
             "user.name=Test Committer",
             "-c",
             "user.email=committer@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
             "commit",
             "--allow-empty",
             "--author=Test Author <author@example.invalid>",
@@ -2425,6 +2430,8 @@ fn managed_github_push_creates_and_consumes_primary_handoff_with_synthetic_crede
             "user.name=Test Committer",
             "-c",
             "user.email=committer@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
             "commit",
             "--allow-empty",
             "--author=Test Author <author@example.invalid>",
@@ -2531,6 +2538,19 @@ exit 64
         profile_update.status.success(),
         "{}",
         String::from_utf8_lossy(&profile_update.stderr)
+    );
+
+    let github_rules = persona_command(&repo)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &state)
+        .args(["profile", "commands", "work", "--gh-deny", "issue.create"])
+        .output()
+        .unwrap();
+    assert!(
+        github_rules.status.success(),
+        "{}",
+        String::from_utf8_lossy(&github_rules.stderr)
     );
 
     let feature_oid = Command::new(&real_git)
@@ -2659,9 +2679,18 @@ exit 64
 for arg in "$@"; do [ "$arg" = push ] && is_push=1; done
 if [ "${{is_push:-}}" = 1 ]; then
   printf '%s\n' "$*" > {marker_literal}
-  oid_main=$({real_git_literal} rev-parse refs/heads/main) || exit 70
-  oid_feature=$({real_git_literal} rev-parse refs/heads/feature) || exit 70
-  {{ printf 'refs/heads/main %s refs/heads/main %s\n' "$oid_main" '{zeros}'; printf 'refs/heads/feature %s refs/heads/review %s\n' "$oid_feature" '{zeros}'; }} | {repo_literal}/.git/hooks/pre-push origin https://github.com/org/repo.git
+  {{
+    for refspec in "$@"; do
+      case "$refspec" in
+        refs/heads/*:refs/heads/*)
+          local_ref=${{refspec%%:*}}
+          remote_ref=${{refspec#*:}}
+          oid=$({real_git_literal} rev-parse "$local_ref") || exit 70
+          printf '%s %s %s %s\n' "$local_ref" "$oid" "$remote_ref" '{zeros}'
+          ;;
+      esac
+    done
+  }} | {repo_literal}/.git/hooks/pre-push origin https://github.com/org/repo.git
   exit $?
 fi
 exec {real_git_literal} "$@"
@@ -2790,6 +2819,226 @@ exec {real_git_literal} "$@"
         !marker.exists(),
         "credential mismatch must block before the native push/hook path"
     );
+
+    let shim_directory = temporary.path().join("managed-shims");
+    fs::create_dir(&shim_directory).unwrap();
+    for name in ["git", "gh", "ssh", "git-credential-persona"] {
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_persona"), shim_directory.join(name))
+            .unwrap();
+    }
+    let caller_path = std::env::join_paths([
+        shim_directory.as_path(),
+        Path::new("/usr/bin"),
+        Path::new("/bin"),
+    ])
+    .unwrap();
+    let status = persona_command(temporary.path())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &state)
+        .env("PERSONA_GIT", &fake_git)
+        .env("PATH", &caller_path)
+        .args(["status", "--cwd"])
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(
+        status.status.code(),
+        Some(3),
+        "offline status should retain its documented UNKNOWN exit code; stdout={}, stderr={}",
+        String::from_utf8_lossy(&status.stdout),
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status_text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_text.contains("git PATH: Persona shim"),
+        "{status_text}"
+    );
+    assert!(
+        status_text.contains("gh PATH: Persona shim"),
+        "{status_text}"
+    );
+    assert!(status_text.contains("pre-push hook: Pass"), "{status_text}");
+
+    let direct_push = Command::new(shim_directory.join("git"))
+        .current_dir(temporary.path())
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &state)
+        .env("GH_CONFIG_DIR", &gh_config)
+        .env("PERSONA_GH", &changed_gh)
+        .env("PERSONA_GIT", &fake_git)
+        .env("PATH", &caller_path)
+        .args([
+            "-C",
+            repo.to_str().unwrap(),
+            "push",
+            "origin",
+            "refs/heads/main:refs/heads/main",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(direct_push.status.code(), Some(126));
+    let direct_push_error = String::from_utf8_lossy(&direct_push.stderr);
+    assert!(
+        direct_push_error
+            .contains("selected GitHub credential does not match the enrolled account"),
+        "direct git -C push should identify the credential gate: {direct_push_error}"
+    );
+    assert!(direct_push_error.contains("same account with a renewed token"));
+    assert!(direct_push_error.contains("persona auth enroll --profile work --host github.com"));
+    assert!(
+        !marker.exists(),
+        "direct push must be rejected before native Git or the pre-push hook runs"
+    );
+
+    let renew = persona_command(&repo)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &state)
+        .env("GH_CONFIG_DIR", &gh_config)
+        .env("PERSONA_GH", &changed_gh)
+        .args([
+            "auth",
+            "enroll",
+            "--profile",
+            "work",
+            "--host",
+            "github.com",
+            "--user",
+            "synthetic-user",
+            "--confirm-online",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        renew.status.success(),
+        "same-account credential renewal should succeed: {}",
+        String::from_utf8_lossy(&renew.stderr)
+    );
+    let renewed_config = persona::config::Config::load(&config).unwrap();
+    let renewed_profile = renewed_config
+        .profiles()
+        .iter()
+        .find(|profile| profile.name == "work")
+        .unwrap();
+    let renewed_binding = renewed_profile.github.as_ref().unwrap();
+    assert_eq!(renewed_binding.account_id, "4242");
+    assert_eq!(renewed_binding.repositories, ["org/repo"]);
+    assert!(renewed_binding.deny_repositories.is_empty());
+    assert_eq!(renewed_binding.commands.deny, ["issue.create"]);
+    assert_eq!(
+        renewed_profile.git.push.as_ref().unwrap().destinations,
+        ["https://github.com/org/repo.git"]
+    );
+
+    let gh_calls = temporary.path().join("everyday-gh-calls");
+    let everyday_gh = temporary.path().join("gh-everyday-fixture");
+    let everyday_script = format!(
+        r#"#!/bin/sh
+if [ "$1 $2" = "auth token" ]; then printf 'rotated-token\n'; exit 0; fi
+if [ "$1 $2" = "api user" ]; then printf '4242\n'; exit 0; fi
+printf '%s:%s\n' "$1" "$2" >> '{}'
+exit 0
+"#,
+        gh_calls.display()
+    );
+    fs::write(&everyday_gh, everyday_script).unwrap();
+    fs::set_permissions(&everyday_gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let direct_push_after_renewal = Command::new(shim_directory.join("git"))
+        .current_dir(temporary.path())
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &state)
+        .env("GH_CONFIG_DIR", &gh_config)
+        .env("PERSONA_GH", &everyday_gh)
+        .env("PERSONA_GIT", &fake_git)
+        .env("PATH", &caller_path)
+        .args([
+            "-C",
+            repo.to_str().unwrap(),
+            "push",
+            "origin",
+            "refs/heads/main:refs/heads/main",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        direct_push_after_renewal.status.code(),
+        Some(0),
+        "direct push should pass after same-account renewal: stdout={}, stderr={}",
+        String::from_utf8_lossy(&direct_push_after_renewal.stdout),
+        String::from_utf8_lossy(&direct_push_after_renewal.stderr)
+    );
+    assert!(marker.exists(), "authorized push should reach native Git");
+
+    let run_direct_gh = |args: &[&str]| {
+        Command::new(shim_directory.join("gh"))
+            .args(args)
+            .current_dir(&repo)
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("XDG_STATE_HOME", &state)
+            .env("PERSONA_GH", &everyday_gh)
+            .env("PERSONA_GIT", &fake_git)
+            .env("PERSONA_SHIM_DIR", &shim_directory)
+            .env("PATH", &caller_path)
+            .output()
+            .unwrap()
+    };
+    for args in [&["pr", "diff"][..], &["run", "list"][..]] {
+        let direct_gh = run_direct_gh(args);
+        assert_eq!(
+            direct_gh.status.code(),
+            Some(0),
+            "direct gh {} should remain usable: stdout={}, stderr={}",
+            args.join(" "),
+            String::from_utf8_lossy(&direct_gh.stdout),
+            String::from_utf8_lossy(&direct_gh.stderr)
+        );
+    }
+    assert!(gh_calls.exists());
+    let called = fs::read_to_string(gh_calls).unwrap();
+    assert!(called.lines().any(|line| line == "pr:diff"), "{called}");
+    assert!(called.lines().any(|line| line == "run:list"), "{called}");
+    let denied_gh = run_direct_gh(&["issue", "create", "--repo", "org/repo"]);
+    assert_eq!(denied_gh.status.code(), Some(126));
+    assert!(String::from_utf8_lossy(&denied_gh.stderr).contains("issue.create"));
+
+    let before_wrong_account = fs::read(&config).unwrap();
+    let wrong_account_gh = temporary.path().join("gh-other-account");
+    let wrong_account_script = fs::read_to_string(&everyday_gh)
+        .unwrap()
+        .replace("printf '4242\\n'", "printf '9999\\n'");
+    fs::write(&wrong_account_gh, wrong_account_script).unwrap();
+    fs::set_permissions(&wrong_account_gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let other_account = persona_command(&repo)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("XDG_STATE_HOME", &state)
+        .env("GH_CONFIG_DIR", &gh_config)
+        .env("PERSONA_GH", &wrong_account_gh)
+        .args([
+            "auth",
+            "enroll",
+            "--profile",
+            "work",
+            "--host",
+            "github.com",
+            "--user",
+            "synthetic-user",
+            "--confirm-online",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(other_account.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&other_account.stderr).contains("no configuration was written")
+    );
+    assert_eq!(fs::read(&config).unwrap(), before_wrong_account);
 }
 
 #[test]

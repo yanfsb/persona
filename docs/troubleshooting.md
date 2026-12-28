@@ -46,8 +46,22 @@ On Linux, pcscd and GnuPG's internal CCID driver can both claim the YubiKey. If 
 
 On macOS, graphical prompts come from `pinentry-mac`. Set `pinentry-program` in `gpg-agent.conf` to that binary (Homebrew's path is typical). `pinentry-mac` does not use `DISPLAY`. Persona still forwards `GNUPGHOME`, `GPG_TTY`, and `XDG_RUNTIME_DIR` so a newly started agent can find its socket and a TTY fallback. After changing agent configuration, run `gpgconf --kill gpg-agent` and insert the card before the next managed commit.
 
+## GitHub credential binding after a push is blocked
+
+Managed `git push` checks the selected `gh` credential before starting native Git transport. A message that the selected credential does not match the enrolled account means the transport and pre-push hook were not reached; reinstalling the hook will not fix this block. The message names the effective profile and distinguishes this check from hook handoff failures.
+
+First run `persona auth verify --profile PROFILE` to check the local selector without contacting GitHub. If the token was renewed but the account stayed the same, explicitly refresh the binding:
+
+```sh
+persona auth enroll --profile PROFILE --host HOST --user GH_USER --confirm-online
+```
+
+This contacts GitHub. Persona writes only the credential fingerprint/selector after confirming that the returned stable account ID matches the existing binding. It preserves repository and command rules. A different account is refused without changing the config; do not edit the binding to make a push pass. If enrollment reports an unavailable native credential store or environment token override, fix that selector/store issue first.
+
+If the hook itself reports that no authenticated primary handoff exists, invoke the push through the Persona-managed `git` found on PATH. `persona status` shows the first `git`/`gh` PATH executables and the hook state; an arbitrary wrapper is labeled unverified, not executed. The hook remains a second barrier, not the pre-transport authorization point.
+
 ## Authentication or transport uncertainty
 
-Offline diagnostics do not test credentials or connectivity. `check --online-verified` is an explicit GitHub query. Enrollment is explicitly online; `auth verify` is local selection/binding comparison. Never paste tokens or private key material into an issue. Report only redacted command, OS/architecture, Persona version, and safe diagnostic output.
+Offline diagnostics do not test credentials or connectivity. `check --online-verified` is an explicit GitHub query. Enrollment/renewal is explicitly online; `auth verify` is local selection/binding comparison. Never paste tokens or private key material into an issue. Report only redacted command, OS/architecture, Persona version, and safe diagnostic output.
 
 For reproducible bugs, follow [Contributing](../CONTRIBUTING.md). For suspected security vulnerabilities, use [private reporting](../SECURITY.md), not a public issue.

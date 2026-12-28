@@ -1712,9 +1712,11 @@ fn check_gh_parent_authorized(profile: &Profile) -> Result<bool, String> {
                     .token_for_binding(binding)
                     .map_err(|_| "cannot select nested GitHub account binding".to_owned())?;
                 if token.is_none() {
-                    return Err(
-                        "selected GitHub credential does not match the enrolled account".to_owned(),
-                    );
+                    return Err(crate::credential::binding_mismatch_guidance(
+                        &profile.name,
+                        &binding.host,
+                        &binding.account_id,
+                    ));
                 }
             }
             Ok(true)
@@ -2262,7 +2264,11 @@ fn authorize_managed_push(
             .token_for_binding(binding)
             .map_err(|_| "cannot select the enrolled GitHub credential".to_owned())?
             .ok_or_else(|| {
-                "selected GitHub credential does not match the enrolled account".to_owned()
+                crate::credential::binding_mismatch_guidance(
+                    &profile.name,
+                    &binding.host,
+                    &binding.account_id,
+                )
             })?;
         drop(token);
         if !dynamic_tuples {
