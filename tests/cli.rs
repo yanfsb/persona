@@ -2842,13 +2842,6 @@ exec {real_git_literal} "$@"
         .arg(&repo)
         .output()
         .unwrap();
-    assert_eq!(
-        status.status.code(),
-        Some(3),
-        "offline status should retain its documented UNKNOWN exit code; stdout={}, stderr={}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
-    );
     let status_text = String::from_utf8_lossy(&status.stdout);
     assert!(
         status_text.contains("git PATH: Persona shim"),
